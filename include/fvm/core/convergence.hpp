@@ -48,6 +48,8 @@ inline void populate_eoc(std::vector<ConvergenceRow>& rows) {
 }
 
 inline void print_convergence_table(std::ostream& os, const std::vector<ConvergenceRow>& rows) {
+    const auto saved_flags = os.flags();
+    const auto saved_prec = os.precision();
     os << std::left << std::setw(14) << "Scheme"
        << std::right << std::setw(10) << "Cells"
        << std::setw(12) << "h"
@@ -74,6 +76,8 @@ inline void print_convergence_table(std::ostream& os, const std::vector<Converge
            << std::scientific << std::setprecision(2) << std::setw(12) << r.mass_drift
            << std::fixed << std::setprecision(3) << std::setw(10) << r.runtime_sec << '\n';
     }
+    os.flags(saved_flags);
+    os.precision(saved_prec);
 }
 
 inline void write_convergence_csv(const std::string& path,

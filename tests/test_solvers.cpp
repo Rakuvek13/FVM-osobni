@@ -3,8 +3,11 @@
 #include "fvm/core/mpi_context.hpp"
 #include "fvm/core/types.hpp"
 #include "fvm/mesh/geometry_exact.hpp"
+#include "fvm/mesh/mesh_generator.hpp"
 #include "fvm/mesh/structured_mesh.hpp"
+#include "fvm/mesh/unstructured_mesh.hpp"
 #include "fvm/solvers/structured_solver.hpp"
+#include "fvm/solvers/unstructured_solver.hpp"
 
 #include <cmath>
 #include <cstdlib>
@@ -595,7 +598,7 @@ void test_structured_weno_and_eoc() {
         solvers::SolverRunOptions o;
         o.scheme = solvers::ReconstructionScheme::WENO;
         o.weno_order = weno_order;
-        o.rk_method = time::RKMethod::RK4;
+        o.rk_method = time::RKMethod::RK5;
         o.cfl = 0.25;
         o.t_end = 0.04;
         s.run(f, o);
@@ -698,10 +701,10 @@ void test_problem2_smooth_rotation() {
         return compute_error_norms(u, u_ex, mesh.cell_area()).l1;
     };
 
-    const Real e1_first = run_rot(solvers::ReconstructionScheme::FirstOrder, 3, 5, time::RKMethod::Euler);
-    const Real e1_eno2  = run_rot(solvers::ReconstructionScheme::ENO, 2, 5, time::RKMethod::SSP_RK2);
-    const Real e1_weno3 = run_rot(solvers::ReconstructionScheme::WENO, 3, 3, time::RKMethod::SSP_RK3);
-    const Real e1_weno5 = run_rot(solvers::ReconstructionScheme::WENO, 3, 5, time::RKMethod::RK4);
+    const Real e1_first = run_rot(solvers::ReconstructionScheme::FirstOrder, 3, 5, time::RKMethod::RK5);
+    const Real e1_eno2  = run_rot(solvers::ReconstructionScheme::ENO, 2, 5, time::RKMethod::RK5);
+    const Real e1_weno3 = run_rot(solvers::ReconstructionScheme::WENO, 3, 3, time::RKMethod::RK5);
+    const Real e1_weno5 = run_rot(solvers::ReconstructionScheme::WENO, 3, 5, time::RKMethod::RK5);
 
     check(e1_weno5 < e1_weno3, "Problem 2 hierarchy: E1(WENO5) < E1(WENO3)");
     check(e1_weno3 < e1_eno2,  "Problem 2 hierarchy: E1(WENO3) < E1(ENO2)");
@@ -946,7 +949,7 @@ void test_mpi_parallel_equivalence(const mpi::MpiGuard& mpi_guard) {
         }
     }
 
-    // 4. Problem 2 smooth solid-body rotation WENO5-Z + RK4 MPI vs serial equivalence
+    // 4. Problem 2 smooth solid-body rotation WENO5-Z + RK5 MPI vs serial equivalence
     {
         const Index N = 40;
         const Real sigma = 0.06;
@@ -991,7 +994,7 @@ void test_mpi_parallel_equivalence(const mpi::MpiGuard& mpi_guard) {
             o.scheme = solvers::ReconstructionScheme::WENO;
             o.weno_order = 5;
             o.weno_type = solvers::WENOWeightType::WENO_Z;
-            o.rk_method = time::RKMethod::RK4;
+            o.rk_method = time::RKMethod::RK5;
             o.cfl = 0.45;
             o.t_end = 0.25;
             s_ser.run(ref_serial, o);
@@ -1008,7 +1011,7 @@ void test_mpi_parallel_equivalence(const mpi::MpiGuard& mpi_guard) {
         o.scheme = solvers::ReconstructionScheme::WENO;
         o.weno_order = 5;
         o.weno_type = solvers::WENOWeightType::WENO_Z;
-        o.rk_method = time::RKMethod::RK4;
+        o.rk_method = time::RKMethod::RK5;
         o.cfl = 0.45;
         o.t_end = 0.25;
         const auto par_sum = s_par.run(u_loc, o);
@@ -1027,8 +1030,389 @@ void test_mpi_parallel_equivalence(const mpi::MpiGuard& mpi_guard) {
         }
     }
 
+    // 5. Unstructured MPI vs serial pointwise equivalence (TVD-vk, WENO3-z, WENO5-z rotation, KPP WENO5-z)
+    {
+        const UnstructuredMesh2D base = generate_unstructured_tri_mesh(
+            0.0, 1.0, 0.0, 1.0, 10, 10, 0.35, 5, 42);
+        const UnstructuredMesh2D mesh = base.refine_uniform();
+        const auto u_decomp = mpi::UnstructuredDecomp::create(mesh);
+
+        // 5a. Linear solid-body rotation for TVD-vk, WENO3-z, WENO5-z
+        const auto rot_law = solvers::make_unstructured_advection_law(
+            [](Real x, Real y) -> Vec2 {
+                return {-2.0 * PI * (y - 0.5), 2.0 * PI * (x - 0.5)};
+            });
+        auto bump_fn = [](Real x, Real y) -> Real {
+            const Real dx = x - 0.5;
+            const Real dy = y - 0.68;
+            return std::exp(-(dx * dx + dy * dy) / (2.0 * 0.08 * 0.08));
+        };
+        auto bc_rot = [bump_fn](Real x, Real y, Real t, int) -> Real {
+            const Real c = std::cos(2.0 * PI * t);
+            const Real s = std::sin(2.0 * PI * t);
+            const Real xr = x - 0.5, yr = y - 0.5;
+            return bump_fn(0.5 + xr * c + yr * s, 0.5 - xr * s + yr * c);
+        };
+
+        auto verify_unstruct = [&](solvers::ReconstructionScheme sch, int weno_ord,
+                                   time::RKMethod rk, solvers::UnstructuredLimiter lim,
+                                   const char* label) {
+            std::vector<Real> ref_serial;
+            if (is_root) {
+                mesh.initialize_cell_averages(ref_serial, bump_fn, 6);
+                solvers::UnstructuredFVSolver s_ser(
+                    mesh, rot_law, bc_rot, sch, 3, lim, 3,
+                    solvers::WENOWeightType::WENO_Z, nullptr, weno_ord);
+                solvers::UnstructuredRunOptions opts;
+                opts.scheme = sch;
+                opts.weno_order = weno_ord;
+                opts.rk_method = rk;
+                opts.cfl = 0.45;
+                opts.t_end = 0.08;
+                s_ser.run(ref_serial, opts);
+            }
+            std::vector<Real> u_par;
+            mesh.initialize_cell_averages(u_par, bump_fn, 6);
+            solvers::UnstructuredFVSolver s_par(
+                mesh, rot_law, bc_rot, sch, 3, lim, 3,
+                solvers::WENOWeightType::WENO_Z, &u_decomp, weno_ord);
+            solvers::UnstructuredRunOptions opts;
+            opts.scheme = sch;
+            opts.weno_order = weno_ord;
+            opts.rk_method = rk;
+            opts.cfl = 0.45;
+            opts.t_end = 0.08;
+            const auto sum_par = s_par.run(u_par, opts);
+            check(sum_par.max_conservation_residual < 1.0e-12, "MPI unstructured conservation");
+            if (is_root) {
+                Real max_diff = 0.0;
+                for (Index c = 0; c < mesh.num_cells(); ++c) {
+                    max_diff = std::max(max_diff, std::abs(u_par[c] - ref_serial[c]));
+                }
+                check(max_diff < 1.0e-14, label);
+            }
+        };
+
+        verify_unstruct(solvers::ReconstructionScheme::TVD, 3, time::RKMethod::RK5,
+                        solvers::UnstructuredLimiter::Venkatakrishnan,
+                        "MPI unstructured TVD-vk (RK5) matches serial pointwise");
+        verify_unstruct(solvers::ReconstructionScheme::WENO, 3, time::RKMethod::RK5,
+                        solvers::UnstructuredLimiter::BarthJespersen,
+                        "MPI unstructured WENO3-Z (RK5) matches serial pointwise");
+        verify_unstruct(solvers::ReconstructionScheme::WENO, 5, time::RKMethod::RK5,
+                        solvers::UnstructuredLimiter::BarthJespersen,
+                        "MPI unstructured WENO5-Z (P4 CWENO, RK5) matches serial pointwise");
+
+        // 5b. Nonlinear KPP WENO5-Z (RK5) MPI vs serial equivalence
+        const UnstructuredMesh2D kmesh = generate_unstructured_tri_mesh(
+            -2.5, 2.5, -2.5, 2.5, 14, 14, 0.35, 5, 42);
+        const auto kdecomp = mpi::UnstructuredDecomp::create(kmesh);
+        const auto klaw = solvers::make_unstructured_kpp_law();
+        const Real u_in = 3.5 * PI, u_out = 0.25 * PI;
+        auto kbc = [u_out](Real, Real, Real, int) { return u_out; };
+        auto init_kpp = [&](std::vector<Real>& f) {
+            f.resize(kmesh.num_cells());
+            for (Index c = 0; c < kmesh.num_cells(); ++c) {
+                const Real frac = geom::disk_intersection_area_polygon(kmesh.cell_polygon(c), 1.0) /
+                                  kmesh.cells()[c].area;
+                f[c] = u_out + (u_in - u_out) * frac;
+            }
+        };
+
+        std::vector<Real> k_serial;
+        if (is_root) {
+            init_kpp(k_serial);
+            solvers::UnstructuredFVSolver s_ser(
+                kmesh, klaw, kbc, solvers::ReconstructionScheme::WENO, 3,
+                solvers::UnstructuredLimiter::BarthJespersen, 3,
+                solvers::WENOWeightType::WENO_Z, nullptr, 5);
+            solvers::UnstructuredRunOptions opts;
+            opts.scheme = solvers::ReconstructionScheme::WENO;
+            opts.weno_order = 5;
+            opts.rk_method = time::RKMethod::RK5;
+            opts.cfl = 0.45;
+            opts.t_end = 0.20;
+            s_ser.run(k_serial, opts);
+        }
+        std::vector<Real> k_par;
+        init_kpp(k_par);
+        solvers::UnstructuredFVSolver s_par(
+            kmesh, klaw, kbc, solvers::ReconstructionScheme::WENO, 3,
+            solvers::UnstructuredLimiter::BarthJespersen, 3,
+            solvers::WENOWeightType::WENO_Z, &kdecomp, 5);
+        solvers::UnstructuredRunOptions opts;
+        opts.scheme = solvers::ReconstructionScheme::WENO;
+        opts.weno_order = 5;
+        opts.rk_method = time::RKMethod::RK5;
+        opts.cfl = 0.45;
+        opts.t_end = 0.20;
+        const auto ksum = s_par.run(k_par, opts);
+        check(ksum.max_conservation_residual < 1.0e-12, "MPI unstructured KPP WENO5 conservation");
+        if (is_root) {
+            Real max_diff = 0.0;
+            for (Index c = 0; c < kmesh.num_cells(); ++c) {
+                max_diff = std::max(max_diff, std::abs(k_par[c] - k_serial[c]));
+            }
+            check(max_diff < 1.0e-14, "MPI unstructured nonlinear KPP WENO5-Z matches serial pointwise");
+        }
+    }
+
     if (is_root) {
         std::cout << "[PASS] mpi_parallel_equivalence (ranks=" << mpi_guard.size() << ")\n";
+    }
+}
+
+void test_unstructured_all_schemes_eoc_and_properties() {
+    // 1. Tube transport 1st-order bounds & divergence-free exactness
+    {
+        const UnstructuredMesh2D mesh = generate_unstructured_tri_mesh(
+            0.0, 4.0, 0.0, 1.0, 16, 5, 0.35, 5, 42);
+        std::vector<Real> u(mesh.num_cells(), 0.0);
+        for (Index c = 0; c < mesh.num_cells(); ++c) {
+            u[c] = geom::intersection_area_box(mesh.cell_polygon(c), 0.5, 1.0, 0.25, 0.75) /
+                   mesh.cells()[c].area;
+        }
+        const auto law = solvers::make_unstructured_advection_law(
+            [](Real, Real) -> Vec2 { return {1.0, 0.0}; });
+        solvers::UnstructuredFVSolver solver(
+            mesh, law, [](Real, Real, Real, int) { return 0.0; },
+            solvers::ReconstructionScheme::FirstOrder);
+        check(solver.max_discrete_divergence() < 1.0e-12, "Unstructured discrete divergence ~ 0");
+        solvers::UnstructuredRunOptions opts;
+        opts.rk_method = time::RKMethod::Euler;
+        opts.cfl = 0.45;
+        opts.t_end = 1.0;
+        const auto sum = solver.run(u, opts);
+        check(sum.final_stats.min_val >= -1.0e-12 && sum.final_stats.max_val <= 1.0 + 1.0e-12,
+              "Unstructured 1st-order monotone bounds [0, 1]");
+        check(sum.max_conservation_residual < 1.0e-13, "Unstructured 1st-order conservation");
+    }
+
+    // 2. Freestream preservation (u == 1) and exact polynomial RHS reproduction across schemes
+    {
+        const UnstructuredMesh2D mesh = generate_unstructured_tri_mesh(
+            0.0, 1.0, 0.0, 1.0, 12, 12, 0.35, 5, 13);
+        const auto law = solvers::make_unstructured_advection_law(
+            [](Real, Real) -> Vec2 { return {1.0, 0.5}; });
+        const auto p2_fn = [](Real x, Real y) {
+            return 1.2 - 0.7 * x + 0.4 * y + 0.9 * x * x - 0.6 * x * y + 0.5 * y * y;
+        };
+        const auto div_p2 = [](Real x, Real y) {
+            // -(1.0 * dp/dx + 0.5 * dp/dy)
+            const Real px = -0.7 + 1.8 * x - 0.6 * y;
+            const Real py = 0.4 - 0.6 * x + 1.0 * y;
+            return -(1.0 * px + 0.5 * py);
+        };
+        std::vector<Real> u_p2, exact_rhs_p2;
+        mesh.initialize_cell_averages(u_p2, p2_fn, 6);
+        mesh.initialize_cell_averages(exact_rhs_p2, div_p2, 6);
+        auto bc_p2 = [p2_fn](Real x, Real y, Real, int) { return p2_fn(x, y); };
+
+        for (auto [sch, eno_o, weno_o, name] : {
+                 std::tuple{solvers::ReconstructionScheme::ENO, 3, 3, "ENO3"},
+                 std::tuple{solvers::ReconstructionScheme::WENO, 3, 3, "WENO3-Z"},
+                 std::tuple{solvers::ReconstructionScheme::WENO, 3, 5, "WENO5-Z"}}) {
+            // Freestream u == 1
+            std::vector<Real> u1(mesh.num_cells(), 1.0), dudt;
+            solvers::UnstructuredFVSolver s1(
+                mesh, law, [](Real, Real, Real, int) { return 1.0; },
+                sch, 3, solvers::UnstructuredLimiter::BarthJespersen, eno_o,
+                solvers::WENOWeightType::WENO_Z, nullptr, weno_o);
+            s1.compute_rhs(u1, 0.0, dudt);
+            Real max_fs = 0.0;
+            for (Real v : dudt) max_fs = std::max(max_fs, std::abs(v));
+            check(max_fs < 1.0e-12, "Unstructured freestream preservation u == 1");
+
+            // Exact P2 spatial RHS reproduction
+            solvers::UnstructuredFVSolver sp2(
+                mesh, law, bc_p2, sch, 3, solvers::UnstructuredLimiter::BarthJespersen, eno_o,
+                solvers::WENOWeightType::WENO_Z, nullptr, weno_o);
+            sp2.compute_rhs(u_p2, 0.0, dudt);
+            Real max_rhs_err = 0.0;
+            for (Index c = 0; c < mesh.num_cells(); ++c) {
+                max_rhs_err = std::max(max_rhs_err, std::abs(dudt[c] - exact_rhs_p2[c]));
+            }
+            check(max_rhs_err < 1.0e-10, "Unstructured exact spatial RHS for P2");
+            (void)name;
+        }
+    }
+
+    // 3. Smooth C^infty 2D wave EOC across all 6 schemes on nested unstructured Delaunay meshes
+    {
+        const UnstructuredMesh2D m0 = generate_unstructured_tri_mesh(
+            0.0, 1.0, 0.0, 1.0, 10, 10, 0.35, 5, 42);
+        const UnstructuredMesh2D m1 = m0.refine_uniform();
+        const UnstructuredMesh2D m2 = m1.refine_uniform();
+
+        // 3a. Stationary oblique wave cos(pi*(y - x)) with v=(1,1) (pure spatial order, incl. boundaries)
+        const auto law_stat = solvers::make_unstructured_advection_law(
+            [](Real, Real) -> Vec2 { return {1.0, 1.0}; });
+        auto stat_fn = [](Real x, Real y) { return std::cos(PI * (y - x)); };
+        auto bc_stat = [stat_fn](Real x, Real y, Real, int) { return stat_fn(x, y); };
+
+        auto run_stat = [&](const UnstructuredMesh2D& m,
+                            solvers::ReconstructionScheme sch,
+                            int eno_o, int weno_o,
+                            time::RKMethod rk) -> ErrorNorms {
+            std::vector<Real> u, u_ex;
+            m.initialize_cell_averages(u, stat_fn, 8);
+            u_ex = u;
+            solvers::UnstructuredFVSolver solver(
+                m, law_stat, bc_stat, sch, 3,
+                solvers::UnstructuredLimiter::Venkatakrishnan, eno_o,
+                solvers::WENOWeightType::WENO_Z, nullptr, weno_o);
+            solvers::UnstructuredRunOptions opts;
+            opts.scheme = sch;
+            opts.eno_order = eno_o;
+            opts.weno_order = weno_o;
+            opts.rk_method = rk;
+            opts.cfl = 0.45;
+            opts.t_end = 0.25;
+            const auto sum = solver.run(u, opts);
+            check(sum.max_conservation_residual < 1.0e-12, "Unstructured stationary smooth conservation");
+            return compute_error_norms(u, u_ex, m.cell_areas());
+        };
+
+        const auto e_eno2_1 = run_stat(m1, solvers::ReconstructionScheme::ENO, 2, 3, time::RKMethod::RK5);
+        const auto e_eno2_2 = run_stat(m2, solvers::ReconstructionScheme::ENO, 2, 3, time::RKMethod::RK5);
+        const Real eoc_eno2 = experimental_order(e_eno2_1.l1, e_eno2_2.l1, m1.h_max_diam(), m2.h_max_diam());
+
+        const auto e_eno3_1 = run_stat(m1, solvers::ReconstructionScheme::ENO, 3, 3, time::RKMethod::RK5);
+        const auto e_eno3_2 = run_stat(m2, solvers::ReconstructionScheme::ENO, 3, 3, time::RKMethod::RK5);
+        const Real eoc_eno3 = experimental_order(e_eno3_1.l1, e_eno3_2.l1, m1.h_max_diam(), m2.h_max_diam());
+
+        const auto e_w3_1 = run_stat(m1, solvers::ReconstructionScheme::WENO, 3, 3, time::RKMethod::RK5);
+        const auto e_w3_2 = run_stat(m2, solvers::ReconstructionScheme::WENO, 3, 3, time::RKMethod::RK5);
+        const Real eoc_w3 = experimental_order(e_w3_1.l1, e_w3_2.l1, m1.h_max_diam(), m2.h_max_diam());
+
+        const auto e_w5_1 = run_stat(m1, solvers::ReconstructionScheme::WENO, 3, 5, time::RKMethod::RK5);
+        const auto e_w5_2 = run_stat(m2, solvers::ReconstructionScheme::WENO, 3, 5, time::RKMethod::RK5);
+        const Real eoc_w5_l1 = experimental_order(e_w5_1.l1, e_w5_2.l1, m1.h_max_diam(), m2.h_max_diam());
+        const Real eoc_w5_inf = experimental_order(e_w5_1.linf, e_w5_2.linf, m1.h_max_diam(), m2.h_max_diam());
+
+        // 3b. Unsteady translating compact Gaussian (verifies TVD-vk 2nd-order & WENO5 unsteady high-order)
+        const auto law_adv = solvers::make_unstructured_advection_law(
+            [](Real, Real) -> Vec2 { return {1.0, 0.0}; });
+        auto gauss_fn = [](Real x, Real y, Real t) {
+            const Real dx = (x - t) - 0.35;
+            const Real dy = y - 0.5;
+            return std::exp(-(dx * dx + dy * dy) / (2.0 * 0.075 * 0.075));
+        };
+        auto bc_gauss = [gauss_fn](Real x, Real y, Real t, int) { return gauss_fn(x, y, t); };
+        auto run_gauss = [&](const UnstructuredMesh2D& m,
+                             solvers::ReconstructionScheme sch,
+                             int weno_o, time::RKMethod rk) -> ErrorNorms {
+            const Real T = 0.3;
+            std::vector<Real> u, u_ex;
+            m.initialize_cell_averages(u, [&](Real x, Real y) { return gauss_fn(x, y, 0.0); }, 8);
+            m.initialize_cell_averages(u_ex, [&](Real x, Real y) { return gauss_fn(x, y, T); }, 8);
+            solvers::UnstructuredFVSolver solver(
+                m, law_adv, bc_gauss, sch, 3,
+                solvers::UnstructuredLimiter::Venkatakrishnan, 3,
+                solvers::WENOWeightType::WENO_Z, nullptr, weno_o);
+            solvers::UnstructuredRunOptions opts;
+            opts.scheme = sch;
+            opts.weno_order = weno_o;
+            opts.rk_method = rk;
+            opts.cfl = 0.45;
+            opts.t_end = T;
+            const auto sum = solver.run(u, opts);
+            check(sum.max_conservation_residual < 1.0e-12, "Unstructured Gaussian smooth conservation");
+            return compute_error_norms(u, u_ex, m.cell_areas());
+        };
+        const auto eg_tvd1 = run_gauss(m1, solvers::ReconstructionScheme::TVD, 3, time::RKMethod::RK5);
+        const auto eg_tvd2 = run_gauss(m2, solvers::ReconstructionScheme::TVD, 3, time::RKMethod::RK5);
+        const Real eoc_tvd = experimental_order(eg_tvd1.l1, eg_tvd2.l1, m1.h_max_diam(), m2.h_max_diam());
+
+        const auto eg_w5_1 = run_gauss(m1, solvers::ReconstructionScheme::WENO, 5, time::RKMethod::RK5);
+        const auto eg_w5_2 = run_gauss(m2, solvers::ReconstructionScheme::WENO, 5, time::RKMethod::RK5);
+        const Real eoc_w5_unsteady = experimental_order(eg_w5_1.l1, eg_w5_2.l1, m1.h_max_diam(), m2.h_max_diam());
+
+        check(eoc_tvd > 1.85, "Unstructured TVD-vk smooth EOC_L1 > 1.85");
+        check(eoc_eno2 > 1.75, "Unstructured ENO2 smooth EOC_L1 > 1.75");
+        check(eoc_eno3 > 2.75, "Unstructured ENO3 smooth EOC_L1 > 2.75");
+        check(eoc_w3 > 2.80, "Unstructured WENO3-Z smooth EOC_L1 > 2.80");
+        check(eoc_w5_l1 > 4.75, "Unstructured WENO5-Z (P4 CWENO) smooth EOC_L1 > 4.75");
+        check(eoc_w5_inf > 4.70, "Unstructured WENO5-Z (P4 CWENO) smooth EOC_Linf > 4.70");
+        check(eoc_w5_unsteady > 4.30, "Unstructured WENO5-Z unsteady Gaussian EOC_L1 > 4.30");
+        check(e_w5_2.l1 < 0.01 * e_w3_2.l1, "Unstructured WENO5-Z >> more accurate than WENO3-Z");
+
+        std::cout << "[PASS] unstructured_smooth_eoc (TVD-vk=" << eoc_tvd
+                  << ", ENO2=" << eoc_eno2 << ", ENO3=" << eoc_eno3
+                  << ", WENO3=" << eoc_w3 << ", WENO5_L1=" << eoc_w5_l1
+                  << ", WENO5_Linf=" << eoc_w5_inf
+                  << ", WENO5_unsteady=" << eoc_w5_unsteady << ")\n";
+    }
+
+    // 4. Unstructured nonlinear KPP bounds and conservation
+    {
+        const UnstructuredMesh2D mesh = generate_unstructured_tri_mesh(
+            -2.5, 2.5, -2.5, 2.5, 16, 16, 0.35, 5, 42);
+        const Real u_in = 3.5 * PI, u_out = 0.25 * PI;
+        const auto klaw = solvers::make_unstructured_kpp_law();
+        auto kbc = [u_out](Real, Real, Real, int) { return u_out; };
+
+        auto init_kpp = [&]() {
+            std::vector<Real> f(mesh.num_cells());
+            for (Index c = 0; c < mesh.num_cells(); ++c) {
+                const Real frac = geom::disk_intersection_area_polygon(mesh.cell_polygon(c), 1.0) /
+                                  mesh.cells()[c].area;
+                f[c] = u_out + (u_in - u_out) * frac;
+            }
+            return f;
+        };
+
+        // 1st-Order strict bounds
+        {
+            auto u = init_kpp();
+            solvers::UnstructuredFVSolver solver(
+                mesh, klaw, kbc, solvers::ReconstructionScheme::FirstOrder, 1);
+            solvers::UnstructuredRunOptions opts;
+            opts.rk_method = time::RKMethod::Euler;
+            opts.cfl = 0.45;
+            opts.t_end = 0.5;
+            const auto sum = solver.run(u, opts);
+            check(sum.final_stats.min_val >= u_out - 1.0e-12 &&
+                  sum.final_stats.max_val <= u_in + 1.0e-12,
+                  "Unstructured KPP 1st-order monotone bounds");
+            check(sum.max_conservation_residual < 1.0e-12, "Unstructured KPP 1st-order conservation");
+        }
+        // TVD-bj strict bounds
+        {
+            auto u = init_kpp();
+            solvers::UnstructuredFVSolver solver(
+                mesh, klaw, kbc, solvers::ReconstructionScheme::TVD, 3,
+                solvers::UnstructuredLimiter::BarthJespersen);
+            solvers::UnstructuredRunOptions opts;
+            opts.scheme = solvers::ReconstructionScheme::TVD;
+            opts.rk_method = time::RKMethod::SSP_RK2;
+            opts.cfl = 0.45;
+            opts.t_end = 0.5;
+            const auto sum = solver.run(u, opts);
+            check(sum.final_stats.min_val >= u_out - 1.0e-12 &&
+                  sum.final_stats.max_val <= u_in + 1.0e-12,
+                  "Unstructured KPP TVD-bj bounds");
+            check(sum.max_conservation_residual < 1.0e-12, "Unstructured KPP TVD-bj conservation");
+        }
+        // WENO5-Z conservation & stability
+        {
+            auto u = init_kpp();
+            solvers::UnstructuredFVSolver solver(
+                mesh, klaw, kbc, solvers::ReconstructionScheme::WENO, 3,
+                solvers::UnstructuredLimiter::BarthJespersen, 3,
+                solvers::WENOWeightType::WENO_Z, nullptr, 5);
+            solvers::UnstructuredRunOptions opts;
+            opts.scheme = solvers::ReconstructionScheme::WENO;
+            opts.weno_order = 5;
+            opts.rk_method = time::RKMethod::SSP_RK3;
+            opts.cfl = 0.45;
+            opts.t_end = 0.5;
+            const auto sum = solver.run(u, opts);
+            check(sum.max_conservation_residual < 1.0e-12, "Unstructured KPP WENO5 conservation");
+            check(std::isfinite(sum.final_stats.min_val) && std::isfinite(sum.final_stats.max_val),
+                  "Unstructured KPP WENO5 finite");
+        }
+        std::cout << "[PASS] unstructured_kpp_bounds_and_conservation\n";
     }
 }
 
@@ -1046,6 +1430,7 @@ int main(int argc, char** argv) {
         test_structured_weno_and_eoc();
         test_problem2_smooth_rotation();
         test_kpp_weno();
+        test_unstructured_all_schemes_eoc_and_properties();
     }
     test_mpi_parallel_equivalence(mpi_guard);
     if (mpi_guard.rank() == 0) {

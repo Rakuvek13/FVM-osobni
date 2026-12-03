@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <filesystem>
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
@@ -365,7 +366,7 @@ StructuredFVSolver::StructuredFVSolver(const StructuredMesh2D& mesh,
 
 Real StructuredFVSolver::compute_rhs_eno3(const StructuredField2D& u,
                                           StructuredField2D& dudt) const {
-    return compute_rhs_weno5(u, dudt);  // unified high-order 2-pass path below
+    return compute_rhs_weno5(u, dudt);
 }
 
 Real StructuredFVSolver::compute_rhs_weno5(const StructuredField2D& u,
@@ -409,7 +410,6 @@ Real StructuredFVSolver::compute_rhs_weno5(const StructuredField2D& u,
     const bool phys_top = !decomp_ || decomp_->on_physical_top();
     Real bnd_flux = 0.0;
 
-    // X-direction: 1D cell-face reconstruction along X for j in [-pad, ny - 1 + pad], then Gauss along Y
     const Index ny_pad = ny + static_cast<Index>(2 * pad);
     std::vector<Real> face_L((nx + 1) * ny_pad, 0.0);
     std::vector<Real> face_R((nx + 1) * ny_pad, 0.0);
@@ -488,7 +488,6 @@ Real StructuredFVSolver::compute_rhs_weno5(const StructuredField2D& u,
         }
     }
 
-    // Y-direction: 1D cell-face reconstruction along Y for i in [-pad, nx - 1 + pad], then Gauss along X
     const Index nx_pad = nx + static_cast<Index>(2 * pad);
     face_L.assign((ny + 1) * nx_pad, 0.0);
     face_R.assign((ny + 1) * nx_pad, 0.0);
@@ -606,7 +605,6 @@ void StructuredFVSolver::compute_rhs(StructuredField2D& u,
     const bool phys_top = !decomp_ || decomp_->on_physical_top();
     Real bnd_flux = 0.0;
 
-    // X-direction face fluxes (faces i - 1/2 for i = 0 .. nx)
     for (Index j = 0; j < ny; ++j) {
         const SignedIndex js = static_cast<SignedIndex>(j);
         for (Index i = 0; i <= nx; ++i) {
@@ -637,7 +635,6 @@ void StructuredFVSolver::compute_rhs(StructuredField2D& u,
         }
     }
 
-    // Y-direction face fluxes (faces j - 1/2 for j = 0 .. ny)
     for (Index j = 0; j <= ny; ++j) {
         const SignedIndex js = static_cast<SignedIndex>(j);
         for (Index i = 0; i < nx; ++i) {
@@ -705,7 +702,13 @@ SolverRunSummary StructuredFVSolver::run(
 
     const int my_rank = decomp_ ? decomp_->rank : 0;
     const bool want_vtk = !opts.vtk_dir.empty();
-    io::PvdWriter pvd(opts.vtk_dir + "/" + opts.pvd_name);
+    const std::string pvd_base_dir = opts.pvd_dir.empty() ? opts.vtk_dir : opts.pvd_dir;
+    const std::string pvd_full_path = pvd_base_dir.empty()
+        ? opts.pvd_name
+        : (pvd_base_dir + "/" + opts.pvd_name);
+    const std::string snap_prefix =
+        opts.snapshot_prefix.empty() ? std::string("step") : opts.snapshot_prefix;
+    io::PvdWriter pvd(pvd_full_path);
     Index snap_idx = 0;
 
     StructuredMesh2D vtk_mesh = mesh_;
@@ -727,8 +730,15 @@ SolverRunSummary StructuredFVSolver::run(
     auto write_snapshot = [&](Real t_now) {
         if (!want_vtk) return;
         std::ostringstream fname;
-        fname << "step_" << std::setw(4) << std::setfill('0') << snap_idx++ << ".vti";
+        fname << snap_prefix << '_' << std::setw(4) << std::setfill('0') << snap_idx++ << ".vti";
         const std::string full_path = opts.vtk_dir + "/" + fname.str();
+        std::string rel_file = fname.str();
+        if (!opts.pvd_dir.empty()) {
+            rel_file = std::filesystem::path(full_path)
+                           .lexically_relative(std::filesystem::path(pvd_base_dir))
+                           .generic_string();
+            if (rel_file.empty()) rel_file = fname.str();
+        }
         if (exact_diag) {
             exact_diag(t_now, mesh_, u, u_exact, u_err);
         }
@@ -746,7 +756,7 @@ SolverRunSummary StructuredFVSolver::run(
                 } else {
                     io::write_vti(full_path, vtk_mesh, {{"u", &ug}});
                 }
-                pvd.add_step(t_now, fname.str());
+                pvd.add_step(t_now, rel_file);
             }
         } else if (my_rank == 0) {
             if (exact_diag) {
@@ -755,7 +765,7 @@ SolverRunSummary StructuredFVSolver::run(
             } else {
                 io::write_vti(full_path, mesh_, {{"u", &u}});
             }
-            pvd.add_step(t_now, fname.str());
+            pvd.add_step(t_now, rel_file);
         }
     };
 

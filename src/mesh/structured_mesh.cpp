@@ -102,7 +102,6 @@ void StructuredMesh2D::apply_boundary_conditions_x(
         ? quadrature::gauss_legendre_01(4)
         : std::vector<quadrature::QuadPoint1D>{};
 
-    // X-direction ghost cells (Left & Right)
     for (SignedIndex j = 0; j < ny_s; ++j) {
         const Real y0 = ymin_ + static_cast<Real>(j) * dy_;
         const Real yj = y0 + 0.5 * dy_;
@@ -210,7 +209,6 @@ void StructuredMesh2D::apply_boundary_conditions_y(
         ? quadrature::gauss_legendre_01(4)
         : std::vector<quadrature::QuadPoint1D>{};
 
-    // Y-direction ghost cells (Bottom & Top) including corner ghost cells [-g, nx_s + g)
     for (SignedIndex i = -g; i < nx_s + g; ++i) {
         const Real x0 = xmin_ + static_cast<Real>(i) * dx_;
         const Real xi = x0 + 0.5 * dx_;

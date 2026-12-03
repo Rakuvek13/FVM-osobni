@@ -146,6 +146,8 @@ struct SolverRunOptions {
     Real output_interval = 0.0;  // 0 => save initial & final only
     std::string vtk_dir;
     std::string pvd_name = "solution.pvd";
+    std::string pvd_dir;                   // optional parent dir for .pvd (defaults to vtk_dir)
+    std::string snapshot_prefix = "step";  // snapshot filename prefix (<prefix>_0000.vti)
 };
 
 struct SolverRunSummary {

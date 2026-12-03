@@ -50,6 +50,18 @@ Real polygon_area(const std::vector<Vec2>& poly) {
     return 0.5 * std::abs(twice_area);
 }
 
+Real intersection_area_box(const std::vector<Vec2>& poly,
+                           Real xmin, Real xmax, Real ymin, Real ymax) {
+    if (xmax <= xmin || ymax <= ymin) {
+        return 0.0;
+    }
+    auto clipped = clip_polygon_halfplane(poly, 1.0, 0.0, -xmin);
+    clipped = clip_polygon_halfplane(clipped, -1.0, 0.0, xmax);
+    clipped = clip_polygon_halfplane(clipped, 0.0, 1.0, -ymin);
+    clipped = clip_polygon_halfplane(clipped, 0.0, -1.0, ymax);
+    return polygon_area(clipped);
+}
+
 Real intersection_area_diagonal_band(const std::vector<Vec2>& poly, Real w) {
     if (w <= 0.0) {
         return 0.0;
@@ -139,6 +151,57 @@ Real disk_intersection_area_rect(Real x0, Real x1, Real y0, Real y1, Real radius
         }
     }
     return total;
+}
+
+Real disk_intersection_area_polygon(const std::vector<Vec2>& poly, Real radius) {
+    if (poly.size() < 3 || radius <= 0.0) {
+        return 0.0;
+    }
+    const Real r2 = radius * radius;
+    const Index n = poly.size();
+    Real signed_area = 0.0;
+
+    for (Index i = 0; i < n; ++i) {
+        const Vec2& A = poly[i];
+        const Vec2& B = poly[(i + 1) % n];
+        const Vec2 D = B - A;
+        const Real a = dot(D, D);
+        if (a <= 1.0e-30) {
+            continue;
+        }
+        const Real b = dot(A, D);
+        const Real c = dot(A, A) - r2;
+        const Real disc = b * b - a * c;
+
+        Real ts[4];
+        int nt = 0;
+        ts[nt++] = 0.0;
+        if (disc > 0.0) {
+            const Real s = std::sqrt(disc);
+            const Real t1 = (-b - s) / a;
+            const Real t2 = (-b + s) / a;
+            if (t1 > 0.0 && t1 < 1.0) ts[nt++] = t1;
+            if (t2 > 0.0 && t2 < 1.0) ts[nt++] = t2;
+        }
+        ts[nt++] = 1.0;
+
+        for (int k = 0; k + 1 < nt; ++k) {
+            const Real ta = ts[k];
+            const Real tb = ts[k + 1];
+            if (tb - ta <= 1.0e-15) continue;
+            const Vec2 P = A + ta * D;
+            const Vec2 Q = A + tb * D;
+            const Vec2 M = A + (0.5 * (ta + tb)) * D;
+            if (M.norm2() <= r2) {
+                signed_area += 0.5 * cross(P, Q);
+            } else {
+                const Real cr = cross(P, Q);
+                const Real dt = dot(P, Q);
+                signed_area += 0.5 * r2 * std::atan2(cr, dt);
+            }
+        }
+    }
+    return std::abs(signed_area);
 }
 
 }  // namespace fvm::geom

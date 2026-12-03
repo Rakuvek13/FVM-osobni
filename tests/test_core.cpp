@@ -3,8 +3,11 @@
 #include "fvm/core/mpi_context.hpp"
 #include "fvm/core/types.hpp"
 #include "fvm/io/vtk_writer.hpp"
+#include "fvm/linalg/dense.hpp"
 #include "fvm/mesh/geometry_exact.hpp"
+#include "fvm/mesh/mesh_generator.hpp"
 #include "fvm/mesh/structured_mesh.hpp"
+#include "fvm/mesh/unstructured_mesh.hpp"
 #include "fvm/numerics/flux.hpp"
 #include "fvm/numerics/quadrature.hpp"
 #include "fvm/numerics/time_integrator.hpp"
@@ -41,7 +44,70 @@ void test_quadrature() {
             check(std::abs(num - exact) < 1.0e-14, "1D Gauss-Legendre exactness");
         }
     }
-    std::cout << "[PASS] quadrature\n";
+    // 2D triangle quadrature rules up to degree 8 (1, 3, 7, 12, 16 points)
+    auto fact = [](int k) {
+        Real r = 1.0;
+        for (int i = 2; i <= k; ++i) r *= static_cast<Real>(i);
+        return r;
+    };
+    for (int deg : {1, 2, 5, 6, 8}) {
+        const auto qtri = quadrature::triangle_rule(deg);
+        Real wsum = 0.0;
+        for (const auto& qp : qtri) {
+            check(qp.weight > 0.0, "Triangle quadrature positive weight");
+            check(qp.lambda1 > 0.0 && qp.lambda2 > 0.0 && qp.lambda3 > 0.0,
+                  "Triangle quadrature strictly interior");
+            wsum += qp.weight;
+        }
+        check(std::abs(wsum - 1.0) < 1.0e-13, "Triangle quadrature weights sum to 1");
+        for (int p = 0; p <= deg; ++p) {
+            for (int q = 0; q <= deg - p; ++q) {
+                Real num = 0.0;
+                for (const auto& qp : qtri) {
+                    num += qp.weight * std::pow(qp.lambda1, p) * std::pow(qp.lambda2, q);
+                }
+                const Real exact = 2.0 * fact(p) * fact(q) / fact(p + q + 2);
+                check(std::abs(num - exact) < 1.0e-13, "2D triangle quadrature exactness");
+            }
+        }
+    }
+    std::cout << "[PASS] quadrature (1D deg<=9, 2D triangle deg<=8)\n";
+}
+
+void test_dense_linalg() {
+    // 1. LU solve on 3x3 system
+    linalg::DenseMatrix A(3, 3);
+    A(0, 0) = 2.0; A(0, 1) = 1.0;  A(0, 2) = -1.0;
+    A(1, 0) = -3.0; A(1, 1) = -1.0; A(1, 2) = 2.0;
+    A(2, 0) = -2.0; A(2, 1) = 1.0;  A(2, 2) = 2.0;
+    const std::vector<Real> b = {8.0, -11.0, -3.0};
+    const std::vector<Real> x = linalg::solve_lu(A, b);
+    check(std::abs(x[0] - 2.0) < 1.0e-13 &&
+          std::abs(x[1] - 3.0) < 1.0e-13 &&
+          std::abs(x[2] + 1.0) < 1.0e-13, "Dense LU exact solve");
+
+    // 2. Overdetermined least squares QR + allocation-free solve_into
+    linalg::DenseMatrix B(5, 3);
+    const std::vector<Real> xs = {-2.0, -1.0, 0.0, 1.0, 2.0};
+    std::vector<Real> rhs(5);
+    for (Index i = 0; i < 5; ++i) {
+        B(i, 0) = 1.0;
+        B(i, 1) = xs[i];
+        B(i, 2) = xs[i] * xs[i];
+        rhs[i] = 1.5 - 2.25 * xs[i] + 0.75 * xs[i] * xs[i];
+    }
+    const auto qr = linalg::QRDecomposition::compute(B);
+    const auto c = qr.solve(rhs);
+    Real c_into[3] = {0.0, 0.0, 0.0};
+    std::vector<Real> rhs_copy = rhs;
+    qr.solve_into(rhs_copy.data(), c_into);
+    check(std::abs(c[0] - 1.5) < 1.0e-13 &&
+          std::abs(c[1] + 2.25) < 1.0e-13 &&
+          std::abs(c[2] - 0.75) < 1.0e-13, "Dense QR least-squares exact polynomial fit");
+    for (int k = 0; k < 3; ++k) {
+        check(std::abs(c[k] - c_into[k]) < 1.0e-15, "QR solve_into matches solve");
+    }
+    std::cout << "[PASS] dense_linalg\n";
 }
 
 void test_structured_meshes_and_geometry() {
@@ -80,7 +146,52 @@ void test_structured_meshes_and_geometry() {
     check(std::abs(geom::interval_overlap_fraction(0.1, 0.3, 0.0, 0.2) - 0.5) < 1e-14,
           "Exact 1D overlap fraction");
 
-    std::cout << "[PASS] structured_meshes_and_geometry\n";
+    // 3. Unstructured Delaunay mesh generation, refinement, box & disk-polygon clipping
+    const UnstructuredMesh2D tri = generate_unstructured_tri_mesh(0.0, 4.0, 0.0, 1.0, 12, 4, 0.35, 5, 42);
+    tri.verify_geometry();
+    Real total_area = 0.0;
+    Real patch_area = 0.0;
+    for (Index c = 0; c < tri.num_cells(); ++c) {
+        total_area += tri.cells()[c].area;
+        patch_area += geom::intersection_area_box(tri.cell_polygon(c), 0.5, 1.0, 0.25, 0.75);
+    }
+    check(std::abs(total_area - 4.0) < 1.0e-12, "Unstructured mesh domain area exact");
+    check(std::abs(patch_area - 0.25) < 1.0e-12, "Exact box-polygon clipping area sum");
+    check(tri.min_quality() > 0.55, "Lloyd-smoothed Delaunay min quality > 0.55");
+
+    const UnstructuredMesh2D tri_ref = tri.refine_uniform();
+    tri_ref.verify_geometry();
+    check(tri_ref.num_cells() == 4 * tri.num_cells(), "Uniform 1-to-4 refinement cell count");
+    check(std::abs(tri_ref.h_max_diam() - 0.5 * tri.h_max_diam()) < 1.0e-13,
+          "Uniform refinement halves h_max_diam");
+    check(std::abs(tri_ref.min_quality() - tri.min_quality()) < 1.0e-12,
+          "Uniform refinement preserves triangle quality");
+
+    // 4. Exact polygon-disk overlap summed over unstructured triangulation of [-2.5, 2.5]^2 == pi
+    const UnstructuredMesh2D kpp_mesh = generate_unstructured_tri_mesh(
+        -2.5, 2.5, -2.5, 2.5, 16, 16, 0.35, 5, 77);
+    Real poly_disk_sum = 0.0;
+    for (Index c = 0; c < kpp_mesh.num_cells(); ++c) {
+        poly_disk_sum += geom::disk_intersection_area_polygon(kpp_mesh.cell_polygon(c), 1.0);
+    }
+    check(std::abs(poly_disk_sum - PI) < 1.0e-13,
+          "Exact disk_intersection_area_polygon sum over unstructured mesh == pi");
+
+    // 5. Degree-8 unstructured cell-average integration exact on degree-6 polynomial
+    auto deg6_poly = [](Real x, Real y) {
+        return std::pow(x, 6) + 2.0 * std::pow(x, 3) * std::pow(y, 3) + std::pow(y, 6);
+    };
+    const UnstructuredMesh2D sq_tri = generate_unstructured_tri_mesh(0.0, 1.0, 0.0, 1.0, 6, 6, 0.3, 3, 9);
+    std::vector<Real> avg_deg6;
+    sq_tri.initialize_cell_averages(avg_deg6, deg6_poly, 8);
+    Real int_deg6 = 0.0;
+    for (Index c = 0; c < sq_tri.num_cells(); ++c) {
+        int_deg6 += avg_deg6[c] * sq_tri.cells()[c].area;
+    }
+    // int_{[0,1]^2} (x^6 + 2 x^3 y^3 + y^6) = 1/7 + 2*(1/4)*(1/4) + 1/7 = 2/7 + 1/8 = 23/56
+    check(std::abs(int_deg6 - 23.0 / 56.0) < 1.0e-13, "Degree-8 triangle quadrature exact on deg-6 poly");
+
+    std::cout << "[PASS] structured_and_unstructured_meshes_and_geometry\n";
 }
 
 void test_time_integrators_and_flux() {
@@ -117,13 +228,28 @@ void test_time_integrators_and_flux() {
     const Real order4 = experimental_order(e4_c, e4_f, 1.0 / 10.0, 1.0 / 20.0);
     check(order4 > 3.95 && order4 < 4.1, "RK4 4th order convergence");
 
+    const Real e5_c = run_method(time::RKMethod::RK5, 5);
+    const Real e5_f = run_method(time::RKMethod::RK5, 10);
+    const Real order5 = experimental_order(e5_c, e5_f, 1.0 / 5.0, 1.0 / 10.0);
+    check(order5 > 4.95 && order5 < 5.15, "RK5 (Butcher 6-stage) 5th order convergence");
+
+    const auto w5 = time::rk_stage_weights(time::RKMethod::RK5);
+    Real w5_sum = 0.0;
+    for (Real w : w5) {
+        check(w >= 0.0, "RK5 stage weights nonnegative");
+        w5_sum += w;
+    }
+    check(w5.size() == 6 && std::abs(w5_sum - 1.0) < 1.0e-15, "RK5 stage weights sum to 1");
+    check(time::parse_rk_method("rk5") == time::RKMethod::RK5, "parse_rk_method rk5");
+
     // Nonconvex wave speed test (KPP: f(u) = sin(u), f'(u) = cos(u))
     // Between uL = pi/2 and uR = 3*pi/2, endpoints have cos = 0, but midpoint pi has |cos| = 1!
     const Real alpha = flux::interval_max_wave_speed(
         PI * 0.5, PI * 1.5, [](Real u) { return std::cos(u); }, 16);
     check(alpha > 0.99, "Nonconvex wave speed detects interior extremum");
     std::cout << "[PASS] time_integrators (RK2=" << order2
-              << ", RK3=" << order3 << ", RK4=" << order4 << ") & flux\n";
+              << ", RK3=" << order3 << ", RK4=" << order4
+              << ", RK5=" << order5 << ") & flux\n";
 }
 
 void test_vtk_output() {
@@ -135,11 +261,17 @@ void test_vtk_output() {
     smesh.initialize_cell_averages(sf, [](Real x, Real y) { return std::sin(PI * x) * std::cos(PI * y); });
     io::write_vti((tmp_dir / "struct_0000.vti").string(), smesh, {{"u", &sf}});
 
+    const UnstructuredMesh2D umesh = generate_structured_tri_mesh(0.0, 1.0, 0.0, 1.0, 4, 4);
+    std::vector<Real> uf(umesh.num_cells(), 1.0);
+    std::vector<Vec2> uv(umesh.num_cells(), {1.0, 0.0});
+    io::write_vtu((tmp_dir / "unstruct_0000.vtu").string(), umesh, {{"u", &uf}}, {{"velocity", &uv}});
+
     io::PvdWriter pvd((tmp_dir / "series.pvd").string());
     pvd.add_step(0.0, "struct_0000.vti");
     pvd.save();
 
     check(std::filesystem::exists(tmp_dir / "struct_0000.vti"), "VTI file created");
+    check(std::filesystem::exists(tmp_dir / "unstruct_0000.vtu"), "VTU file created");
     check(std::filesystem::exists(tmp_dir / "series.pvd"), "PVD file created");
 
     // Smoke test convergence table formatting
@@ -162,6 +294,7 @@ int main(int argc, char** argv) {
     mpi::MpiGuard mpi_guard(argc, argv);
     if (mpi_guard.rank() == 0) {
         test_quadrature();
+        test_dense_linalg();
         test_structured_meshes_and_geometry();
         test_time_integrators_and_flux();
         test_vtk_output();
