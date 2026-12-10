@@ -19,7 +19,7 @@ A self-contained C++20 library and benchmark suite for **2D scalar conservation 
 - **Unified 5th-Order Time Integration (`RKStepper`):**
   - All four benchmark drivers default to **Butcher's (1964) 6-stage 5th-order `RK5`** across all six schemes (nonnegative Boole weights $b = (\frac{7}{90}, 0, \frac{32}{90}, \frac{12}{90}, \frac{32}{90}, \frac{7}{90})$, imaginary-axis stable $|y| \le 0.852$, $\mathrm{CFL}_{\max} = 1.816$ for 5th-order upwind) so no spatial scheme is temporally order-limited; `Euler`, `SSP-RK2`, `SSP-RK3`, and `RK4` remain selectable via `--rk` (and the fine KPP entropy references use strictly monotone Forward Euler + 1st-order Rusanov)
 - **Self-Contained Numerics, Meshing & Geometry:**
-  - Bowyer–Watson Delaunay triangulation with optional Lloyd/centroid smoothing, uniform 1-to-4 quality-preserving refinement, structured triangle meshes, and Gmsh v2.2 `.msh` loader (`include/fvm/mesh/mesh_generator.hpp`)
+  - Perturbed-grid triangular mesh generation with reflex-safe diagonal splitting and toggleable area-weighted centroid (Lloyd) smoothing, uniform 1-to-4 refinement, and Gmsh v2.2 `.msh` loader (`include/fvm/mesh/mesh_generator.hpp`)
   - Exact geometric cell-average initialization via polygon half-plane/box clipping, closed-form disk–rectangle overlap, and closed-form Green's-theorem disk–polygon overlap (`include/fvm/mesh/geometry_exact.hpp`)
   - 1D Gauss–Legendre quadrature ($n \in \{1,\dots,5\}$) and symmetric positive-weight 2D triangle quadrature up to degree 8 (1, 3, 7, 12, and 16-point Dunavant rules, `include/fvm/numerics/quadrature.hpp`)
   - Householder QR least-squares engine with allocation-free in-place solves (`include/fvm/linalg/dense.hpp`)
@@ -181,8 +181,8 @@ There are four benchmark executables—**`problem1` (`diag_transport`)**, **`pro
 ./build/problem4                                    # Smooth solid-body rotation: structured then unstructured
 
 # Examples with MPI and solver/mesh overrides
-mpiexec -n 4 ./build_mpi/problem2 --solver unstructured --mesh irregular
-mpiexec -n 4 ./build_mpi/problem3 --grids 100,200,400 --ref 800 --refs 1,2 --ref-level 3
+mpiexec -n 4 ./build_mpi/problem2 --solver unstructured               # Raw perturbed triangles (Lloyd off)
+mpiexec -n 4 ./build_mpi/problem2 --solver unstructured --lloyd       # Lloyd-smoothed (nearly structured)
 mpiexec -n 4 ./build_mpi/problem4 --solver structured --scheme weno5
 ```
 
@@ -192,12 +192,12 @@ mpiexec -n 4 ./build_mpi/problem4 --solver structured --scheme weno5
   - `--scheme first|tvd|eno2|eno3|eno|weno3|weno5|weno|all` (default `all`)
   - `--rk euler|ssp_rk2|ssp_rk3|rk4|rk5` (default `rk5`), `--cfl <val>` (default `0.45`), `--t <t_end>`, `--out <dir>`
   - `--grids <n1,n2,...>` (structured resolutions), `--refs <r0,r1,...>` (unstructured refinement levels)
-  - `--mesh nested|irregular|structured_tri` (default `nested`), `--base-nx <N> --base-ny <M>`, `--tri-jitter <val> --tri-smooth <iters>`
+  - `--base-nx <N> --base-ny <M>`, `--tri-jitter <val>` (default `0.40`), `--lloyd [on|off]` / `--no-lloyd` (default off), `--lloyd-iters <n>` (default `0`, `5` when `--lloyd`)
   - `--struct-limiter auto|minmod|mc|vanleer|superbee`, `--unstruct-limiter auto|bj|venkat`
 - **Problem-specific flags:**
   - `problem1` (`diag_transport`): `--w <half_width>` (default `0.2`), structured default `40,80,160,320`, unstructured default `15x15` `refs=0,1,2,3`
   - `problem2` (`tube_transport`): structured `--grids` sets `ny` with `nx=4*ny` (default `16,32,64,128`), unstructured default `22x6` `refs=0,1,2,3`, `T=2.0`
-  - `problem3` (`kpp`): `--ref <N>` structured monotone ref (default `1600`, `0` disables), `--ref-level <R>` unstructured monotone ref (default `max_ref+1`, `0` disables)
+  - `problem3` (`kpp`): `--ref <N>` structured monotone ref (default `1600`, `0` disables)
   - `problem4` (`smooth_rotation`): `--sigma <val>` (default `0.06`), `--k <wavenumber>` (default `6*pi`), structured default `40,80,160,320`, unstructured default `14x14` `refs=0,1,2,3`
 
 ### Generated Output Files

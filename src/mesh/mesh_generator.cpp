@@ -1,12 +1,10 @@
 #include "fvm/mesh/mesh_generator.hpp"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstdint>
 #include <fstream>
 #include <random>
-#include <sstream>
 #include <stdexcept>
 #include <unordered_map>
 #include <vector>
@@ -15,246 +13,50 @@ namespace fvm {
 
 namespace {
 
-struct TriIdx {
-    Index v[3];
-    SignedIndex nb[3];  // neighbor across edge (v[k], v[(k+1)%3]), -1 if outer supertriangle edge
-    bool alive = true;
-};
-
-/// Returns > 0 if p lies strictly inside the circumcircle of CCW triangle (a, b, c).
-Real in_circumcircle(const Vec2& a, const Vec2& b, const Vec2& c, const Vec2& p) {
-    const Real ax = a.x - p.x;
-    const Real ay = a.y - p.y;
-    const Real bx = b.x - p.x;
-    const Real by = b.y - p.y;
-    const Real cx = c.x - p.x;
-    const Real cy = c.y - p.y;
-
-    const Real a2 = ax * ax + ay * ay;
-    const Real b2 = bx * bx + by * by;
-    const Real c2 = cx * cx + cy * cy;
-
-    return a2 * (bx * cy - by * cx)
-         - b2 * (ax * cy - ay * cx)
-         + c2 * (ax * by - ay * bx);
+/// Signed triangle shape quality in (-inf, 1]: equals 4*sqrt(3)*Area / sum(l_e^2) for CCW
+/// triangles, 0 for degenerate triangles, and < 0 for inverted (CW) triangles.
+Real signed_tri_quality(const Vec2& p0, const Vec2& p1, const Vec2& p2) {
+    const Real twice_area = orient2d(p0, p1, p2);
+    const Real denom = (p1 - p0).norm2() + (p2 - p1).norm2() + (p0 - p2).norm2();
+    if (denom <= 1.0e-30) {
+        return -1.0;
+    }
+    return 2.0 * std::sqrt(3.0) * twice_area / denom;
 }
 
-struct CavityEdge {
-    Index u;
-    Index v;
-    SignedIndex ext_tri;
-    Index old_tid;
-};
-
-std::vector<std::array<Index, 3>> bowyer_watson_delaunay(
-    const std::vector<Vec2>& points,
-    Real xmin, Real xmax, Real ymin, Real ymax) {
-    const Index n_pts = points.size();
-    const Real lx = xmax - xmin;
-    const Real ly = ymax - ymin;
-    const Real span = std::max(lx, ly);
-    const Real cx = 0.5 * (xmin + xmax);
-    const Real cy = 0.5 * (ymin + ymax);
-
-    // Spatial serpentine ordering so consecutive points are geometrically close -> O(1) walk
-    std::vector<Index> order(n_pts);
-    for (Index i = 0; i < n_pts; ++i) order[i] = i;
-    const Index bins = std::max<Index>(1, static_cast<Index>(std::sqrt(static_cast<Real>(n_pts))));
-    std::sort(order.begin(), order.end(), [&](Index ia, Index ib) {
-        const auto& pa = points[ia];
-        const auto& pb = points[ib];
-        const Index row_a = static_cast<Index>(std::clamp((pa.y - ymin) / ly, 0.0, 0.999999) * bins);
-        const Index row_b = static_cast<Index>(std::clamp((pb.y - ymin) / ly, 0.0, 0.999999) * bins);
-        if (row_a != row_b) return row_a < row_b;
-        return (row_a % 2 == 0) ? (pa.x < pb.x) : (pa.x > pb.x);
-    });
-
-    std::vector<Vec2> pts = points;
-    const Index s0 = n_pts;
-    const Index s1 = n_pts + 1;
-    const Index s2 = n_pts + 2;
-    pts.push_back({cx - 20.0 * span, cy - 20.0 * span});
-    pts.push_back({cx + 20.0 * span, cy - 20.0 * span});
-    pts.push_back({cx, cy + 25.0 * span});
-
-    std::vector<TriIdx> tris;
-    tris.reserve(2 * n_pts + 16);
-    tris.push_back({{s0, s1, s2}, {-1, -1, -1}, true});
-
-    const Real scale2 = span * span;
-    const Real circle_tol = 1.0e-13 * scale2 * scale2;
-    const Real walk_tol = -1.0e-13 * scale2;
-
-    Index hint_tri = 0;
-    std::vector<Index> bad;
-    std::vector<CavityEdge> boundary;
-    std::vector<Index> new_ids;
-    bad.reserve(32);
-    boundary.reserve(32);
-    new_ids.reserve(32);
-
-    auto contains_in_vec = [](const std::vector<Index>& vec, Index val) {
-        for (Index x : vec) {
-            if (x == val) return true;
-        }
-        return false;
-    };
-
-    for (Index pid : order) {
-        const Vec2& p = pts[pid];
-
-        if (!tris[hint_tri].alive) {
-            for (Index k = tris.size(); k > 0; --k) {
-                if (tris[k - 1].alive) {
-                    hint_tri = k - 1;
-                    break;
-                }
-            }
-        }
-
-        Index cur = hint_tri;
-        const Index max_walk = tris.size() + 16;
-        for (Index step = 0; step < max_walk; ++step) {
-            const auto& t = tris[cur];
-            SignedIndex next = -1;
-            for (int e = 0; e < 3; ++e) {
-                if (orient2d(pts[t.v[e]], pts[t.v[(e + 1) % 3]], p) < walk_tol && t.nb[e] >= 0) {
-                    next = t.nb[e];
-                    break;
-                }
-            }
-            if (next < 0) break;
-            cur = static_cast<Index>(next);
-        }
-
-        // Verify circumcircle containment; fallback scan if edge precision caused walk miss
-        if (!tris[cur].alive ||
-            in_circumcircle(pts[tris[cur].v[0]], pts[tris[cur].v[1]], pts[tris[cur].v[2]], p) <=
-                circle_tol) {
-            bool found = false;
-            for (Index k = tris.size(); k > 0; --k) {
-                const Index tid = k - 1;
-                if (!tris[tid].alive) continue;
-                const auto& t = tris[tid];
-                if (in_circumcircle(pts[t.v[0]], pts[t.v[1]], pts[t.v[2]], p) > circle_tol) {
-                    cur = tid;
-                    found = true;
-                    break;
-                }
-            }
-            if (!found) continue;
-        }
-
-        bad.clear();
-        bad.push_back(cur);
-        for (Index bi = 0; bi < bad.size(); ++bi) {
-            const Index tid = bad[bi];
-            const auto& t = tris[tid];
-            for (int e = 0; e < 3; ++e) {
-                const SignedIndex nt_s = t.nb[e];
-                if (nt_s < 0) continue;
-                const Index nt = static_cast<Index>(nt_s);
-                if (!tris[nt].alive || contains_in_vec(bad, nt)) continue;
-                const auto& tn = tris[nt];
-                if (in_circumcircle(pts[tn.v[0]], pts[tn.v[1]], pts[tn.v[2]], p) > circle_tol) {
-                    bad.push_back(nt);
-                }
-            }
-        }
-
-        boundary.clear();
-        for (Index tid : bad) {
-            const auto& t = tris[tid];
-            for (int e = 0; e < 3; ++e) {
-                const SignedIndex nt_s = t.nb[e];
-                if (nt_s < 0 || !contains_in_vec(bad, static_cast<Index>(nt_s))) {
-                    boundary.push_back({t.v[e], t.v[(e + 1) % 3], nt_s, tid});
-                }
-            }
-        }
-        for (Index tid : bad) {
-            tris[tid].alive = false;
-        }
-
-        new_ids.clear();
-        for (const auto& be : boundary) {
-            const Index new_tid = tris.size();
-            new_ids.push_back(new_tid);
-            tris.push_back({{be.u, be.v, pid}, {be.ext_tri, -1, -1}, true});
-
-            if (be.ext_tri >= 0) {
-                auto& ext = tris[static_cast<Index>(be.ext_tri)];
-                for (int ek = 0; ek < 3; ++ek) {
-                    if (ext.nb[ek] == static_cast<SignedIndex>(be.old_tid)) {
-                        ext.nb[ek] = static_cast<SignedIndex>(new_tid);
-                        break;
-                    }
-                }
-            }
-        }
-
-        const Index m = boundary.size();
-        for (Index i = 0; i < m; ++i) {
-            const Index v_end = boundary[i].v;
-            for (Index j = 0; j < m; ++j) {
-                if (boundary[j].u == v_end) {
-                    tris[new_ids[i]].nb[1] = static_cast<SignedIndex>(new_ids[j]);
-                    tris[new_ids[j]].nb[2] = static_cast<SignedIndex>(new_ids[i]);
-                    break;
-                }
-            }
-        }
-
-        if (!new_ids.empty()) {
-            hint_tri = new_ids.back();
-        }
-    }
-
-    const Real area_eps = 1.0e-12 * lx * ly / static_cast<Real>(std::max<Index>(1, n_pts));
-    std::vector<std::array<Index, 3>> result;
-    result.reserve(tris.size());
-    for (const auto& t : tris) {
-        if (!t.alive) continue;
-        if (t.v[0] >= n_pts || t.v[1] >= n_pts || t.v[2] >= n_pts) continue;
-        const Real twice_area = orient2d(pts[t.v[0]], pts[t.v[1]], pts[t.v[2]]);
-        if (0.5 * std::abs(twice_area) <= area_eps) continue;
-        if (twice_area > 0.0) {
-            result.push_back({t.v[0], t.v[1], t.v[2]});
-        } else {
-            result.push_back({t.v[0], t.v[2], t.v[1]});
-        }
-    }
-    return result;
-}
-
-}  // namespace
-
-UnstructuredMesh2D generate_structured_tri_mesh(
-    Real xmin, Real xmax, Real ymin, Real ymax,
-    Index nx, Index ny,
-    StructuredTriPattern pattern) {
-    if (xmax <= xmin || ymax <= ymin || nx == 0 || ny == 0) {
-        throw std::invalid_argument("generate_structured_tri_mesh: invalid dimensions");
-    }
-
-    const Real dx = (xmax - xmin) / static_cast<Real>(nx);
-    const Real dy = (ymax - ymin) / static_cast<Real>(ny);
-    const Real tol = 1.0e-10 * std::min(dx, dy);
-
-    std::vector<Vec2> vertices;
-    vertices.reserve((nx + 1) * (ny + 1) + (pattern == StructuredTriPattern::UnionJack ? nx * ny : 0));
-
+/// Checks whether every quad in an (nx+1)x(ny+1) lattice admits at least one valid CCW diagonal.
+bool quad_grid_is_valid(const std::vector<Vec2>& vertices, Index nx, Index ny) {
     auto vid = [nx](Index i, Index j) -> Index { return j * (nx + 1) + i; };
-    for (Index j = 0; j <= ny; ++j) {
-        const Real y = ymin + static_cast<Real>(j) * dy;
-        for (Index i = 0; i <= nx; ++i) {
-            const Real x = xmin + static_cast<Real>(i) * dx;
-            vertices.push_back({x, y});
+    for (Index j = 0; j < ny; ++j) {
+        for (Index i = 0; i < nx; ++i) {
+            const Vec2& p00 = vertices[vid(i, j)];
+            const Vec2& p10 = vertices[vid(i + 1, j)];
+            const Vec2& p11 = vertices[vid(i + 1, j + 1)];
+            const Vec2& p01 = vertices[vid(i, j + 1)];
+            const Real qf = std::min(signed_tri_quality(p00, p10, p11),
+                                     signed_tri_quality(p00, p11, p01));
+            const Real qb = std::min(signed_tri_quality(p00, p10, p01),
+                                     signed_tri_quality(p10, p11, p01));
+            if (std::max(qf, qb) <= 1.0e-12) {
+                return false;
+            }
         }
     }
+    return true;
+}
 
+/// Splits an (nx+1)x(ny+1) quad vertex lattice into valid CCW triangles using reflex-safe
+/// diagonal selection. When `prefer_best_quality` is false, picks a random diagonal on healthy
+/// convex quads; when true, picks the higher-quality diagonal in each quad.
+std::vector<std::vector<Index>> split_quad_grid_to_tris(
+    const std::vector<Vec2>& vertices,
+    Index nx, Index ny,
+    bool prefer_best_quality,
+    Real min_q_floor,
+    std::mt19937& rng) {
+    auto vid = [nx](Index i, Index j) -> Index { return j * (nx + 1) + i; };
     std::vector<std::vector<Index>> cells;
-    cells.reserve(nx * ny * (pattern == StructuredTriPattern::UnionJack ? 4 : 2));
+    cells.reserve(2 * nx * ny);
 
     for (Index j = 0; j < ny; ++j) {
         for (Index i = 0; i < nx; ++i) {
@@ -263,98 +65,108 @@ UnstructuredMesh2D generate_structured_tri_mesh(
             const Index v11 = vid(i + 1, j + 1);
             const Index v01 = vid(i, j + 1);
 
-            if (pattern == StructuredTriPattern::UnionJack) {
-                const Index vc = vertices.size();
-                vertices.push_back({
-                    xmin + (static_cast<Real>(i) + 0.5) * dx,
-                    ymin + (static_cast<Real>(j) + 0.5) * dy
-                });
-                cells.push_back({v00, v10, vc});
-                cells.push_back({v10, v11, vc});
-                cells.push_back({v11, v01, vc});
-                cells.push_back({v01, v00, vc});
+            const Vec2& p00 = vertices[v00];
+            const Vec2& p10 = vertices[v10];
+            const Vec2& p11 = vertices[v11];
+            const Vec2& p01 = vertices[v01];
+
+            const Real qf = std::min(signed_tri_quality(p00, p10, p11),
+                                     signed_tri_quality(p00, p11, p01));
+            const Real qb = std::min(signed_tri_quality(p00, p10, p01),
+                                     signed_tri_quality(p10, p11, p01));
+
+            if (std::max(qf, qb) <= 1.0e-12) {
+                throw std::runtime_error(
+                    "split_quad_grid_to_tris: folded or degenerate quadrilateral encountered");
+            }
+
+            bool use_forward = true;
+            if (qf <= 0.0 || qb <= 0.0) {
+                use_forward = (qf >= qb);
+            } else if (qf < min_q_floor || qb < min_q_floor) {
+                use_forward = (qf >= qb);
+            } else if (prefer_best_quality) {
+                use_forward = (qf >= qb);
             } else {
-                const bool use_forward =
-                    (pattern == StructuredTriPattern::ForwardSlash) || ((i + j) % 2 == 0);
-                if (use_forward) {
-                    cells.push_back({v00, v10, v11});
-                    cells.push_back({v00, v11, v01});
-                } else {
-                    cells.push_back({v00, v10, v01});
-                    cells.push_back({v10, v11, v01});
-                }
+                use_forward = ((rng() & 1U) == 0U);
+            }
+
+            if (use_forward) {
+                cells.push_back({v00, v10, v11});
+                cells.push_back({v00, v11, v01});
+            } else {
+                cells.push_back({v00, v10, v01});
+                cells.push_back({v10, v11, v01});
             }
         }
     }
-
-    return UnstructuredMesh2D::build(
-        std::move(vertices), std::move(cells),
-        [&](const Vec2& mid) { return rectangle_boundary_tag(mid, xmin, xmax, ymin, ymax, tol); });
+    return cells;
 }
+
+}  // namespace
 
 UnstructuredMesh2D generate_unstructured_tri_mesh(
     Real xmin, Real xmax, Real ymin, Real ymax,
     Index nx, Index ny,
     Real jitter,
     int smoothing_iters,
-    unsigned int seed) {
+    unsigned int seed,
+    bool jitter_boundary,
+    Real min_quality_floor) {
     if (xmax <= xmin || ymax <= ymin || nx < 2 || ny < 2) {
-        throw std::invalid_argument("generate_unstructured_tri_mesh: invalid dimensions (need nx,ny >= 2)");
+        throw std::invalid_argument(
+            "generate_unstructured_tri_mesh: invalid dimensions (need nx,ny >= 2)");
     }
 
     const Real dx = (xmax - xmin) / static_cast<Real>(nx);
     const Real dy = (ymax - ymin) / static_cast<Real>(ny);
     const Real tol = 1.0e-10 * std::min(dx, dy);
-
-    std::vector<Vec2> points;
-    std::vector<bool> is_boundary;
-    points.reserve((nx + 1) * (ny + 1));
-    is_boundary.reserve((nx + 1) * (ny + 1));
-
-    for (Index i = 0; i <= nx; ++i) {
-        points.push_back({xmin + static_cast<Real>(i) * dx, ymin});
-        is_boundary.push_back(true);
-    }
-    for (Index j = 1; j <= ny; ++j) {
-        points.push_back({xmax, ymin + static_cast<Real>(j) * dy});
-        is_boundary.push_back(true);
-    }
-    for (Index i = nx; i > 0; --i) {
-        points.push_back({xmin + static_cast<Real>(i - 1) * dx, ymax});
-        is_boundary.push_back(true);
-    }
-    for (Index j = ny - 1; j >= 1; --j) {
-        points.push_back({xmin, ymin + static_cast<Real>(j) * dy});
-        is_boundary.push_back(true);
-    }
+    const Real alpha = std::clamp(jitter, 0.0, 0.46);
+    const Real alpha_b = std::min(alpha, 0.40);
+    const Real q_floor = std::clamp(min_quality_floor, 0.0, 0.85);
 
     std::mt19937 rng(seed);
-    std::uniform_real_distribution<Real> dist(-0.5, 0.5);
-    const Real j_clamped = std::clamp(jitter, 0.0, 0.45);
+    std::uniform_real_distribution<Real> dist(-1.0, 1.0);
 
-    for (Index j = 1; j < ny; ++j) {
-        const Real x_shift = (j % 2 == 0) ? 0.0 : 0.25 * dx;
-        for (Index i = 1; i < nx; ++i) {
-            Real x = xmin + static_cast<Real>(i) * dx + x_shift + j_clamped * dx * dist(rng);
-            Real y = ymin + static_cast<Real>(j) * dy + j_clamped * dy * dist(rng);
-            x = std::clamp(x, xmin + 0.25 * dx, xmax - 0.25 * dx);
-            y = std::clamp(y, ymin + 0.25 * dy, ymax - 0.25 * dy);
-            points.push_back({x, y});
-            is_boundary.push_back(false);
+    std::vector<Vec2> vertices;
+    vertices.reserve((nx + 1) * (ny + 1));
+
+    for (Index j = 0; j <= ny; ++j) {
+        const bool on_y_bnd = (j == 0 || j == ny);
+        const Real y0 = (j == ny) ? ymax : (ymin + static_cast<Real>(j) * dy);
+        for (Index i = 0; i <= nx; ++i) {
+            const bool on_x_bnd = (i == 0 || i == nx);
+            const Real x0 = (i == nx) ? xmax : (xmin + static_cast<Real>(i) * dx);
+
+            Real x = x0;
+            Real y = y0;
+            if (!on_x_bnd && !on_y_bnd) {
+                x += alpha * dx * dist(rng);
+                y += alpha * dy * dist(rng);
+            } else if (jitter_boundary && !(on_x_bnd && on_y_bnd)) {
+                if (on_y_bnd) {
+                    x += alpha_b * dx * dist(rng);
+                } else {
+                    y += alpha_b * dy * dist(rng);
+                }
+            }
+            vertices.push_back({x, y});
         }
     }
 
-    auto tris = bowyer_watson_delaunay(points, xmin, xmax, ymin, ymax);
+    const bool use_lloyd = (smoothing_iters > 0);
+    auto cells = split_quad_grid_to_tris(vertices, nx, ny, use_lloyd, q_floor, rng);
 
-    // Area-weighted centroid smoothing (Lloyd-like relaxation) for isotropic triangles
+    // Optional area-weighted centroid (Lloyd) relaxation of interior vertices
+    auto vid = [nx](Index i, Index j) -> Index { return j * (nx + 1) + i; };
     for (int iter = 0; iter < smoothing_iters; ++iter) {
-        std::vector<Vec2> accum(points.size(), {0.0, 0.0});
-        std::vector<Real> weight_sum(points.size(), 0.0);
+        std::vector<Vec2> accum(vertices.size(), {0.0, 0.0});
+        std::vector<Real> weight_sum(vertices.size(), 0.0);
 
-        for (const auto& t : tris) {
-            const Vec2& p0 = points[t[0]];
-            const Vec2& p1 = points[t[1]];
-            const Vec2& p2 = points[t[2]];
+        for (const auto& t : cells) {
+            const Vec2& p0 = vertices[t[0]];
+            const Vec2& p1 = vertices[t[1]];
+            const Vec2& p2 = vertices[t[2]];
             const Real area = 0.5 * std::abs(orient2d(p0, p1, p2));
             const Vec2 tc = (p0 + p1 + p2) / 3.0;
             for (int k = 0; k < 3; ++k) {
@@ -363,22 +175,46 @@ UnstructuredMesh2D generate_unstructured_tri_mesh(
             }
         }
 
-        for (Index pid = 0; pid < points.size(); ++pid) {
-            if (!is_boundary[pid] && weight_sum[pid] > 0.0) {
-                points[pid] = accum[pid] / weight_sum[pid];
+        std::vector<Vec2> candidate = vertices;
+        for (Index j = 1; j < ny; ++j) {
+            for (Index i = 1; i < nx; ++i) {
+                const Index pid = vid(i, j);
+                if (weight_sum[pid] > 0.0) {
+                    candidate[pid] = accum[pid] / weight_sum[pid];
+                }
             }
         }
-        tris = bowyer_watson_delaunay(points, xmin, xmax, ymin, ymax);
-    }
 
-    std::vector<std::vector<Index>> cells;
-    cells.reserve(tris.size());
-    for (const auto& t : tris) {
-        cells.push_back({t[0], t[1], t[2]});
+        // Backtrack step if simultaneous relaxation would ever fold a quad
+        if (!quad_grid_is_valid(candidate, nx, ny)) {
+            Real omega = 0.5;
+            bool accepted = false;
+            for (int bt = 0; bt < 8; ++bt, omega *= 0.5) {
+                std::vector<Vec2> damped = vertices;
+                for (Index j = 1; j < ny; ++j) {
+                    for (Index i = 1; i < nx; ++i) {
+                        const Index pid = vid(i, j);
+                        damped[pid] = (1.0 - omega) * vertices[pid] + omega * candidate[pid];
+                    }
+                }
+                if (quad_grid_is_valid(damped, nx, ny)) {
+                    vertices = std::move(damped);
+                    accepted = true;
+                    break;
+                }
+            }
+            if (!accepted) {
+                break;
+            }
+        } else {
+            vertices = std::move(candidate);
+        }
+
+        cells = split_quad_grid_to_tris(vertices, nx, ny, true, q_floor, rng);
     }
 
     return UnstructuredMesh2D::build(
-        std::move(points), std::move(cells),
+        std::move(vertices), std::move(cells),
         [&](const Vec2& mid) { return rectangle_boundary_tag(mid, xmin, xmax, ymin, ymax, tol); });
 }
 

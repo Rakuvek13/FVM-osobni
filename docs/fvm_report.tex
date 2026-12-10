@@ -10,37 +10,22 @@
 \usepackage{enumitem}
 \usepackage{graphicx}
 \usepackage[section]{placeins}
+\usepackage{flafter}
 \usepackage{xcolor}
 \usepackage{tikz}
 \usetikzlibrary{arrows.meta,plotmarks}
-\usepackage[hidelinks]{hyperref}
 
 \graphicspath{{figures/}}
-\input{figures/conv_coords.tex}
-\input{figures/p1_slices.tex}
-\input{figures/p2_slices.tex}
-\input{figures/p3_slices.tex}
-\input{figures/p4_coords.tex}
-\input{figures/new_coords.tex}
 
-% Muted publication palette reserved strictly for plotted data series
-\definecolor{cFirst}{RGB}{90,98,108}
-\definecolor{cTvd}{RGB}{0,128,118}
 \definecolor{cEnoTwo}{RGB}{38,98,168}
 \definecolor{cEnoThree}{RGB}{204,120,16}
-\definecolor{cWenoThree}{RGB}{122,58,148}
 \definecolor{cWenoFive}{RGB}{176,30,38}
-
-\hypersetup{
-    pdftitle={High-Order Finite Volume Discretizations for Two-Dimensional Scalar Conservation Laws},
-    pdfauthor={}
-}
 
 \pagestyle{plain}
 \allowdisplaybreaks
 \emergencystretch=1.5em
 
-\setlist[itemize]{itemsep=2pt,topsep=4pt,parsep=0pt}
+\setlist[itemize]{itemsep=3pt,topsep=5pt,parsep=0pt}
 \setlist[enumerate]{itemsep=2pt,topsep=4pt,parsep=0pt}
 
 \newcommand{\dd}{\mathrm{d}}
@@ -51,97 +36,69 @@
 \theoremstyle{remark}
 \newtheorem{remark}{Remark}[section]
 
-\title{High-Order Finite Volume Discretizations for Two-Dimensional\\Scalar Conservation Laws on Structured and Unstructured Meshes}
-\author{}
-\date{\today}
+\title{Implementation and Comparison of High-Order Finite Volume Schemes on Structured and Unstructured Grids}
+\author{%
+  Filip \v{S}teffel\\[4pt]
+  \small Department of Mathematics (KM), Faculty of Nuclear Sciences and Physical Engineering (FJFI),\\[-1pt]
+  \small Czech Technical University in Prague (\v{C}VUT)\\[6pt]
+  \small Supervisor: doc.~Ing.~Pavel Strachota, Ph.D.
+}
+\date{}
 
 \begin{document}
 \maketitle
 
-\begin{abstract}
-We present and evaluate a hierarchy of six finite volume reconstruction schemes---first-order monotone, second-order TVD, ENO2, ENO3, third-order WENO3-Z, and fifth-order WENO5-Z (extended to $P^4$ CWENO5-Z on general triangles)---for two-dimensional scalar conservation laws on both structured Cartesian grids and unstructured Delaunay triangulations. To isolate spatial discretization behavior without temporal order bottlenecks, all six schemes are integrated with a common six-stage, fifth-order explicit Runge--Kutta method (Butcher, 1964) across a symmetric four-problem benchmark suite in which every test is solved on both mesh families: (1)~oblique diagonal band transport, (2)~discontinuous tube transport, (3)~the nonconvex Kurganov--Petrova--Popov (KPP) rotating wave, and (4)~smooth solid-body rotation of a modulated wave packet. Across all runs, discrete mass conservation holds to floating-point roundoff ($10^{-16}$--$10^{-12}$), fifth-order WENO5-Z / CWENO5-Z attains optimal smooth convergence ($\mathrm{EOC}_1 \approx 5$) and superior work--precision efficiency, and isotropic unstructured triangles outperform Cartesian squares at equal cell counts on first-order oblique contact transport. On the nonconvex KPP problem, we provide a complete PDE and numerical explanation of why Lax-admissible yet Oleinik/Kru\v{z}kov-inadmissible direct shocks lock in under endpoint-evaluated Rusanov fluxes, and account quantitatively for the observed structured-versus-unstructured asymmetry through early-time locking versus lateral unzipping, limiter compressivity, $P^2$ directional sectors, and Cartesian $\ell^1$ staircase dissipation.
-\end{abstract}
+\setcounter{tocdepth}{2}
+\tableofcontents
+\vspace{1em}
 
 %======================================================================
 \section{Introduction}
 %======================================================================
 
-High-order finite volume methods (FVM) for hyperbolic conservation laws must balance two competing requirements: resolving smooth oscillatory features with minimal numerical dissipation and dispersion, while capturing discontinuities without spurious oscillations or entropy-violating shocks. In two dimensions, a further structural distinction separates dimension-by-dimension reconstructions on Cartesian grids from genuinely multidimensional polynomial reconstructions on unstructured triangulations.
+Finite volume methods (FVM) are a standard numerical approach for partial differential equations in divergence form, particularly hyperbolic conservation laws arising in computational fluid dynamics (CFD). While first-order monotone FVM schemes are mathematically well studied---guaranteeing discrete monotonicity, $L^1$-contraction, and convergence to the Kru\v{z}kov entropy solution~\cite{Kruzkov1970}---their strong numerical dissipation smears discontinuities and damps smooth structures. Achieving higher-order accuracy is constrained by Godunov's order barrier theorem~\cite{Godunov1959}: no linear monotonicity-preserving scheme can exceed first order, whereas higher-order linear reconstructions introduce spurious oscillations across discontinuities.
 
-In this report, we formulate and benchmark six finite volume discretizations spanning formal orders one through five:
-\begin{enumerate}
-  \item First-order piecewise-constant upwind / Rusanov;
-  \item Second-order TVD (MUSCL with MC or Minmod limiters on Cartesian grids; weighted least-squares $P^1$ with Barth--Jespersen or Venkatakrishnan limiters on triangles);
-  \item Second-order essentially non-oscillatory reconstruction (ENO2);
-  \item Third-order ENO3 ($P^2$);
-  \item Third-order WENO3-Z ($P^2$);
-  \item Fifth-order WENO5-Z on Cartesian grids and fifth-order $P^4$ CWENO5-Z on unstructured triangles.
-\end{enumerate}
-
-The software suite is organized symmetrically into four benchmark drivers, each executing all six structured Cartesian schemes first and all six unstructured triangular schemes second under unified fifth-order time integration:
-\begin{itemize}
-  \item \emph{Problem 1 (\texttt{diag\_transport}):} stationary $45^\circ$ contact band on $(0,1)^2$, probing cross-wind numerical diffusion on both Cartesian grids and Delaunay triangulations.
-  \item \emph{Problem 2 (\texttt{tube\_transport}):} discontinuous square patch advected along $\mathbf{a}=(1,0)^T$ in $(0,4)\times(0,1)$, contrasting an exact zero-cross-leakage Cartesian control against Lloyd-smoothed nested and unsmoothed irregular triangles.
-  \item \emph{Problem 3 (\texttt{kpp}):} nonconvex Kurganov--Petrova--Popov (KPP) rotating wave~\cite{Kurganov2007} on $(-2.5,2.5)^2$, investigating nonconvex entropy stability and the mechanisms behind the structured/unstructured failure asymmetry.
-  \item \emph{Problem 4 (\texttt{smooth\_rotation}):} smooth solid-body rotation of a Gaussian-modulated cosine wave packet on $(0,1)^2$, measuring formal convergence orders, peak retention, and equal-DOF work--precision efficiency.
-\end{itemize}
-
-Section~\ref{sec:framework} states the semi-discrete finite volume framework, numerical fluxes, initialization, time integration, parallel verification, and output conventions. Section~\ref{sec:schemes} details the structured and unstructured reconstruction hierarchies. Sections~\ref{sec:p1}--\ref{sec:p4} present the four benchmarks in paired structured/unstructured subsections, with Section~\ref{sec:kpp_analysis} providing the analytical and numerical root-cause analysis of the KPP nonconvex entropy violation. Section~\ref{sec:conclusion} summarizes the main findings.
+Nonlinear slope-limited Total Variation Diminishing (TVD) schemes reach second-order accuracy in smooth monotone regions, yet must clip slopes at extrema and therefore drop to first order at smooth critical points. To overcome this limitation, Essentially Non-Oscillatory (ENO) schemes were developed in the late 1980s by Harten, Engquist, Osher, and Chakravarthy in collaboration with NASA (ICASE, Langley)~\cite{Harten1987}, followed by Weighted ENO (WENO) methods in the 1990s~\cite{Liu1994,JiangShu1996} and their WENO-Z~\cite{Borges2008} and Central WENO (CWENO)~\cite{Levy1999,Cravero2018} variants. Instead of clipping gradients, ENO and WENO adaptively select or weight candidate stencils using local smoothness indicators. In this report, we implement and compare six FVM schemes of formal orders one through five---first-order monotone, TVD, ENO2, ENO3, WENO3-Z, and WENO5-Z (CWENO5-Z on triangles)---on both structured Cartesian and unstructured triangular grids, evaluating their performance on four 2D scalar test problems where higher-order reconstructions are visibly required.
 
 %======================================================================
-\section{Governing Equations and Discretization Framework}
+\section{Discretization Framework and Numerical Schemes}
 \label{sec:framework}
 %======================================================================
 
-Consider a two-dimensional scalar conservation law on a bounded polygonal domain $\Omega \subset \R^2$,
+\subsection{Conservation Law, Semi-Discrete Form, and Grids}
+
+We study the two-dimensional scalar conservation law on a bounded polygonal domain $\Omega \subset \R^2$,
 \begin{equation}
 \label{eq:claw}
-\frac{\partial u}{\partial t} + \nabla \cdot \mathbf{f}(x,y,u) = 0, \qquad \mathbf{f} = (f^x, f^y)^T,
+\frac{\partial u}{\partial t} + \nabla \cdot \mathbf{f}(x,y,u) = 0, \qquad u(x,y,0) = u_0(x,y),
 \end{equation}
-supplemented with initial data $u(x,y,0) = u_0(x,y)$ and suitable inflow or outflow boundary conditions on $\partial\Omega$. Partitioning $\Omega$ into non-overlapping control volumes $\{K_c\}$ with areas $|K_c|$ and outward unit edge normals $\mathbf{n}_e$, integrating~\eqref{eq:claw} over $K_c$, and applying the divergence theorem yields the semi-discrete system for cell averages $\bar{u}_c(t) = |K_c|^{-1}\int_{K_c} u(x,y,t)\,\dd x\,\dd y$:
+with appropriate inflow or outflow boundary conditions on $\partial\Omega$. Partitioning $\Omega$ into control volumes $\{K_c\}$ with areas $|K_c|$ and outward unit edge normals $\mathbf{n}_e$, and integrating~\eqref{eq:claw} over $K_c$ gives the semi-discrete system for the cell averages $\bar{u}_c(t) = |K_c|^{-1}\int_{K_c} u(x,y,t)\,\dd x\,\dd y$:
 \begin{equation}
 \label{eq:fvm_general}
 \frac{\dd \bar{u}_c}{\dd t} = L_c(\bar{\mathbf{u}}, t)
 := -\frac{1}{|K_c|} \sum_{e \subset \partial K_c} |e| \sum_{q=1}^{N_q} w_q\, \hat{H}_e\bigl(u_{e,q}^L, u_{e,q}^R; \mathbf{x}_{e,q}, \mathbf{n}_e\bigr),
 \end{equation}
-where $\{(\xi_q, w_q)\}_{q=1}^{N_q}$ is an $N_q$-point Gauss--Legendre quadrature rule on $[0,1]$ ($\sum_{q=1}^{N_q} w_q = 1$), $\mathbf{x}_{e,q}$ are the mapped quadrature nodes along edge $e$, and $u_{e,q}^{L,R}$ are the interior and exterior reconstructed traces at $\mathbf{x}_{e,q}$. On a uniform $n_x \times n_y$ Cartesian mesh with spacing $(\Delta x, \Delta y)$, \eqref{eq:fvm_general} specializes to
-\begin{equation}
-\label{eq:fvm_cart}
-\frac{\dd \bar{u}_{i,j}}{\dd t} =
--\frac{1}{\Delta x}\sum_{q=1}^{N_q} w_q\bigl(\hat{F}^x_{i+1/2,j;q} - \hat{F}^x_{i-1/2,j;q}\bigr)
--\frac{1}{\Delta y}\sum_{q=1}^{N_q} w_q\bigl(\hat{F}^y_{i,j+1/2;q} - \hat{F}^y_{i,j-1/2;q}\bigr).
-\end{equation}
+where $\{(\xi_q, w_q)\}_{q=1}^{N_q}$ is an $N_q$-point Gauss--Legendre quadrature rule on $[0,1]$ ($\sum_{q=1}^{N_q} w_q = 1$), $\mathbf{x}_{e,q}$ are the mapped quadrature nodes on edge $e$, and $u_{e,q}^{L,R}$ are the interior and exterior reconstructed traces at $\mathbf{x}_{e,q}$.
 
-\subsection{Numerical Fluxes and CFL Restrictions}
-
-At each quadrature point we evaluate the scalar Rusanov (local Lax--Friedrichs) numerical flux
+At each quadrature node we evaluate the Rusanov (local Lax--Friedrichs) numerical flux
 \begin{equation}
 \label{eq:rusanov}
 \hat{H}(u_L, u_R; \mathbf{x}, \mathbf{n})
 = \frac{1}{2}\Bigl(\mathbf{f}(\mathbf{x}, u_L) + \mathbf{f}(\mathbf{x}, u_R)\Bigr)\cdot\mathbf{n}
 - \frac{1}{2}\alpha\,(u_R - u_L),
 \end{equation}
-with $\alpha \ge \max_{u \in [\min(u_L,u_R),\,\max(u_L,u_R)]} |\partial_u(\mathbf{f}\cdot\mathbf{n})|$. For linear advection $\mathbf{f}(\mathbf{x},u) = \mathbf{v}(\mathbf{x})u$ with $\alpha = |\mathbf{v}\cdot\mathbf{n}|$, \eqref{eq:rusanov} reduces identically to exact linear upwind. For the nonconvex KPP flux $\mathbf{f}(u) = (\sin u, \cos u)^T$, we set $\alpha = 1 \ge |\cos u\, n_x - \sin u\, n_y|$ globally so that the first-order scheme is strictly monotone.
+where $\alpha \ge \max_{u \in [\min(u_L,u_R),\,\max(u_L,u_R)]} |\partial_u(\mathbf{f}\cdot\mathbf{n})|$. For linear advection $\mathbf{f}(\mathbf{x},u)=\mathbf{v}(\mathbf{x})u$ with $\alpha = |\mathbf{v}\cdot\mathbf{n}|$, \eqref{eq:rusanov} coincides with exact linear upwinding. Initial cell averages $\bar{u}_c(0)$ are computed analytically for piecewise-constant initial data and by high-order quadrature for smooth data.
 
-Explicit time steps use $\mathrm{CFL} = 0.45$ in all runs:
+All test problems are solved on two grid families:
 \begin{itemize}
-  \item \emph{Structured meshes:} $\Delta t = \mathrm{CFL} \big/ \bigl(\max_\Omega |a_x|/\Delta x + \max_\Omega |a_y|/\Delta y\bigr)$.
-  \item \emph{Unstructured meshes (linear advection):} $\Delta t = \mathrm{CFL}\,\min_c |K_c| \big/ \sum_{e \subset \partial K_c} \int_e (\mathbf{v}\cdot\mathbf{n}_e)^+\,\dd s$, matching the exact first-order upwind positivity bound.
-  \item \emph{Unstructured meshes (nonlinear Rusanov):} $\Delta t = \mathrm{CFL}\,\min_c |K_c| \big/ \bigl(\frac{1}{2}\sum_{e \subset \partial K_c} |e|\,\alpha_e\bigr)$. For spatially autonomous fluxes, the geometric closure identity $\sum_{e\subset\partial K_c}|e|\mathbf{n}_e = \mathbf{0}$ cancels the $\frac{1}{2}\mathbf{f}'(u_c)\cdot\mathbf{n}_e$ self-derivative term identically, making the factor $\frac{1}{2}$ sharp for first-order Forward Euler monotonicity.
+  \item \emph{Structured Cartesian grids:} uniform $n_x \times n_y$ rectangular cells $I_{i,j} = [x_{i-1/2}, x_{i+1/2}] \times [y_{j-1/2}, y_{j+1/2}]$ of size $\Delta x \times \Delta y$, padded with ghost cell layers beyond $\partial\Omega$ according to the stencil width.
+  \item \emph{Unstructured triangular meshes:} generated on each refinement level by perturbing interior vertices of an $n_x \times n_y$ Cartesian lattice by up to $\pm 0.40\,(\Delta x, \Delta y)$ and splitting each quadrilateral along a random diagonal that keeps all triangles valid with shape quality $q_{\min} \ge 0.18$, producing irregular, non-periodic triangulations with skewed and obtuse elements.
 \end{itemize}
 
-\subsection{Exact Cell-Average Initialization}
 
-To avoid $O(h)$ initialization aliasing across discontinuities and quadrature errors on smooth test functions, cell averages $\bar{u}_c(0)$ are computed analytically wherever $u_0$ is piecewise constant:
-\begin{itemize}
-  \item Exact Sutherland--Hodgman half-plane and box clipping on both rectangles and triangles for the oblique diagonal band (Problem~1) and translating square patch (Problem~2).
-  \item Closed-form quadrant integration of disk--rectangle intersections (Problem~3 structured) and closed-form Green's-theorem edge/arc integration of disk--polygon intersections (Problem~3 unstructured).
-  \item Tensor-product $5\times 5$ Gauss--Legendre quadrature on Cartesian cells and the 16-point, degree-8 symmetric positive-weight Dunavant rule~\cite{Dunavant1985} on triangles for the smooth rotating wave packet (Problem~4).
-\end{itemize}
+\subsection{Time Integration and Stability}
 
-\subsection{Unified Fifth-Order Time Integration, Conservation, and Outputs}
-
-Although Forward Euler, SSP-RK2, SSP-RK3, and classical RK4 are selectable via CLI flags, all benchmark comparisons reported below advance every spatial scheme with the same six-stage, fifth-order explicit Runge--Kutta method due to Butcher~\cite{Butcher1964}, with abscissae $c = (0, \tfrac{1}{4}, \tfrac{1}{4}, \tfrac{1}{2}, \tfrac{3}{4}, 1)$ and nonnegative Boole weights $b = (\tfrac{7}{90}, 0, \tfrac{32}{90}, \tfrac{12}{90}, \tfrac{32}{90}, \tfrac{7}{90})$:
+To integrate the semi-discrete ODE system~\eqref{eq:fvm_general} without temporal truncation error masking spatial accuracy up to fifth order, every compared scheme is advanced with the same six-stage, fifth-order explicit Runge--Kutta method due to Butcher~\cite{Butcher1964} with quadrature weights $b = (\tfrac{7}{90}, 0, \tfrac{32}{90}, \tfrac{12}{90}, \tfrac{32}{90}, \tfrac{7}{90})$:
 \begin{align}
 \label{eq:rk5}
 k_1 &= L(\mathbf{u}^n, t^n), \qquad
@@ -152,302 +109,226 @@ k_5 &= L\bigl(\mathbf{u}^n + \tfrac{\Delta t}{16}(3k_1+9k_4),\, t^n+\tfrac{3\Del
 k_6 &= L\bigl(\mathbf{u}^n + \tfrac{\Delta t}{7}(-3k_1+2k_2+12k_3-12k_4+8k_5),\, t^n+\Delta t\bigr), \nonumber\\
 \mathbf{u}^{n+1} &= \mathbf{u}^n + \frac{\Delta t}{90}\bigl(7k_1 + 32k_3 + 12k_4 + 32k_5 + 7k_6\bigr). \nonumber
 \end{align}
+Since no explicit Runge--Kutta method of order $\ge 5$ with positive coefficients is nonlinearly strong-stability-preserving ($C_{\mathrm{SSP}}=0$)~\cite{Gottlieb2001}, monotone reference solutions for nonlinear nonconvex problems are computed separately with Forward Euler and first-order Rusanov.
 
-\begin{remark}[Choice of unified RK5 and the SSP barrier]
-Using a single fifth-order time integrator removes temporal truncation error as a confounding factor across all six spatial schemes: at fixed CFL ($\Delta t \propto h$), temporal error scales as $O(h^5)$ so fifth-order WENO5-Z and CWENO5-Z are never temporally limited, while Forward Euler's anti-diffusive $-\frac{\Delta t}{2}(\mathbf{v}\cdot\nabla)^2 u$ cancellation is eliminated from the first-order baseline. The Butcher tableau~\eqref{eq:rk5} has sixth-order stability coefficient $\gamma_6 = \frac{1}{640} > \frac{1}{720}$, giving imaginary-axis stability $|y|\le 0.852$ and linear fifth-order upwind stability up to $\mathrm{CFL}_{\max} = 1.816$. By the barrier theorem of Gottlieb, Shu, and Tadmor~\cite{Gottlieb2001}, no explicit Runge--Kutta scheme of order $\ge 5$ with positive coefficients is nonlinearly strong-stability-preserving ($C_{\mathrm{SSP}} = 0$). Accordingly, the fine monotone KPP reference solutions ($1600^2$ Cartesian cells and $204{,}800$ triangles) are computed with strictly monotone Forward Euler and first-order Rusanov, whereas all compared schemes use~\eqref{eq:rk5}.
-\end{remark}
+Because~\eqref{eq:rk5} is explicit, numerical stability requires restricting the time step $\Delta t$ through a CFL condition. We derive $\Delta t$ from the sharp first-order Forward Euler monotonicity bound---requiring the diagonal coefficient $\partial\bar{u}_c^{n+1}/\partial\bar{u}_c^n$ to remain nonnegative on every cell---and scale this limit by $\mathrm{CFL} = 0.45$ to stay safely inside the stability region of the high-order spatial operators and RK5. On structured Cartesian grids, summing the maximum characteristic speeds $a_x^{\max} = \max|\partial_u f_x|$ and $a_y^{\max} = \max|\partial_u f_y|$ along both axes gives
+\[
+\Delta t_{\mathrm{struct}} = \frac{\mathrm{CFL}}{a_x^{\max}/\Delta x + a_y^{\max}/\Delta y}.
+\]
+On unstructured triangles, applying the same cell-wise balance over $\partial K_c$ gives
+\[
+\Delta t_{\mathrm{lin}} = \mathrm{CFL}\min_c \frac{|K_c|}{\sum_{e\subset\partial K_c}\int_e (\mathbf{v}\cdot\mathbf{n}_e)^+\,\dd s}, \qquad
+\Delta t_{\mathrm{nl}} = \mathrm{CFL}\min_c \frac{|K_c|}{\tfrac{1}{2}\sum_{e\subset\partial K_c}|e|\alpha_e},
+\]
+for linear advection (where only outflow edges enter the diagonal coefficient) and nonlinear Rusanov fluxes (where $\sum_{e\subset\partial K_c}|e|\mathbf{n}_e=\mathbf{0}$ cancels the central-flux self-term for spatially autonomous $\mathbf{f}(u)$), respectively. In parallel runs, the global minimum (or maximum wave speeds) is reduced across MPI ranks---precomputed once for linear problems and updated at every step for nonlinear ones.
 
-Because interior numerical fluxes cancel pairwise across shared faces, the discrete mass $M^n = \sum_c |K_c|\bar{u}_c^n$ satisfies a stage-weighted conservation identity at every time step:
+On all runs, discrete mass $M^n=\sum_c |K_c|\bar{u}_c^n$ satisfies the stage-weighted conservation identity
 \begin{equation}
 \label{eq:cons}
-R_M^n := \abs{(M^{n+1} - M^n) + \Delta t \sum_{s=1}^{6} b_s \Phi_{\partial\Omega}^{(s)}},
+R_M^n := \abs{(M^{n+1} - M^n) + \Delta t \sum_{s=1}^{6} b_s \Phi_{\partial\Omega}^{(s)}} = 0
 \end{equation}
-where $\Phi_{\partial\Omega}^{(s)}$ is the net outward boundary flux at stage $s$. Across all runs in Sections~\ref{sec:p1}--\ref{sec:p4}, $\max_n R_M^n$ remains at floating-point roundoff ($10^{-16}$--$10^{-12}$).
+up to floating-point roundoff, where $\Phi_{\partial\Omega}^{(s)}$ is the net outward boundary flux at stage $s$.
 
-All benchmark computations were executed in C++20 on 4 OpenMPI ranks. On structured grids, a 2D Cartesian decomposition performs sequential $x$-then-$y$ halo exchanges so that full-stride vertical transfers automatically populate diagonal corner ghost cells required by two-pass ENO3 and WENO5 stencils. On unstructured meshes, centroid-sorted strip partitions exchange both multi-ring stencil averages and variable-stride polynomial coefficients ($2$, $5$, or $14$ scalars for $P^1$, $P^2$, $P^4$) via precomputed nonblocking point-to-point schedules. Automated unit tests verify pointwise agreement to $< 10^{-14}$ between serial and 4-rank MPI runs across every structured and unstructured solver. Results are archived symmetrically under \texttt{output/<problem>/\{structured,unstructured\}/} with ParaView collection files named \texttt{<problem>\_<solver>\_<scheme>.pvd} (referencing matching prefixed \texttt{.vti}/\texttt{.vtu} snapshots) so simultaneous multi-scheme comparisons remain self-describing in ParaView's pipeline browser.
-
-%======================================================================
-\section{Spatial Reconstruction Hierarchy and Benchmark Domains}
+\subsection{Spatial Reconstruction Schemes}
 \label{sec:schemes}
-%======================================================================
 
-\subsection{Structured Cartesian Reconstructions}
-\label{sec:struct_schemes}
+Every higher-order scheme follows the same three-stage reconstruction structure on each cell $K_c$: (1)~form candidate zero-mean polynomials matching neighboring cell averages, (2)~limit, select, or convexly combine them using local monotonicity or smoothness criteria, and (3)~evaluate edge traces $u_{e,q}^L$ at the $N_q$-point Gauss--Legendre quadrature nodes.
 
-On uniform Cartesian grids with $g \in \{1,2,3\}$ ghost layers, the six schemes form two implementation families: one-pass midpoint schemes ($N_q = 1$, formally up to second order) and two-pass dimension-by-dimension schemes ($N_q \in \{2,3\}$, formally third and fifth order).
-
-\begin{enumerate}
-  \item \emph{First-order ($g=1$, $N_q=1$):} Piecewise-constant cell values $u_{i+1/2,j}^L = \bar{u}_{i,j}$ and $u_{i+1/2,j}^R = \bar{u}_{i+1,j}$ evaluated at face midpoints.
-
-  \item \emph{TVD-MUSCL ($g=2$, $N_q=1$):} With $\Delta_- = \bar{u}_i - \bar{u}_{i-1}$ and $\Delta_+ = \bar{u}_{i+1} - \bar{u}_i$, piecewise-linear traces $u_{i+1/2}^L = \bar{u}_i + \frac{1}{2}\sigma_i$ and $u_{i-1/2}^R = \bar{u}_i - \frac{1}{2}\sigma_i$ set $\sigma_i = 0$ if $\Delta_-\Delta_+ \le 0$ and otherwise
-  \[
-  \sigma_i =
-  \begin{cases}
-  \operatorname{minmod}(\Delta_-,\Delta_+), & \text{Minmod (Problem~3)},\\
-  \operatorname{minmod}\!\bigl(\tfrac{1}{2}(\Delta_-+\Delta_+),\, 2\Delta_-,\, 2\Delta_+\bigr), & \text{MC (Problems~1, 2, and~4)}.
-  \end{cases}
-  \]
-  Because the midpoint rule integrates linear functions exactly, one-point face quadrature preserves second-order accuracy in two dimensions.
-
-  \item \emph{ENO2 ($g=2$, $N_q=1$):} Identical linear trace formula with non-TVD adaptive slope selection $\sigma_i = \Delta_-$ if $|\Delta_-| < |\Delta_+|$ and $\Delta_+$ otherwise. It coincides with TVD-Minmod wherever $\Delta_-\Delta_+ \ge 0$, differing only at local extrema where ENO2 retains the flatter one-sided slope rather than clipping to zero.
-
-  \item \emph{ENO3 ($g=3$, $N_q=2$):} Two-pass finite-volume reconstruction following Shu's Algorithm~2.1~\cite{Shu1998} (Figure~\ref{fig:stencils}):
-  \begin{itemize}
-    \item \emph{Pass 1 (normal face averages):} For each padded row $j \in [-2, n_y+1]$, Newton divided differences on the five-cell stencil $\{\bar{u}_{-2},\dots,\bar{u}_2\}$ select the smoothest three-cell shift $r \in \{0,1,2\}$ and evaluate the resulting quadratic polynomial at $x_{i\pm 1/2}$.
-    \item \emph{Pass 2 (tangential Gauss deconvolution):} Treating the resulting face averages along $x_{i+1/2}$ as 1D cell averages in $y$, the adaptive quadratic polynomial is evaluated at the two-point Gauss--Legendre nodes $\xi_\pm = \pm\frac{1}{2\sqrt{3}}$. Because $\xi_\pm^2 - \frac{1}{12} = 0$ identically, the quadratic zero-mean basis term drops out and $p(\xi_\pm) = \bar{q}_0 \pm \frac{c_1}{2\sqrt{3}}$ with weights $w_\pm = \frac{1}{2}$.
-  \end{itemize}
-
-  \item \emph{WENO3-Z ($g=2$, $N_q=2$):} Third-order finite-volume WENO ($r=2$) over three-cell stencils $\{q_{-1}, q_0, q_1\}$ with differences $d_0 = q_0 - q_{-1}$, $d_1 = q_1 - q_0$, smoothness indicators $\beta_0 = d_0^2$, $\beta_1 = d_1^2$, and WENO-Z weights~\cite{Borges2008,DonBorges2013} using critical-point scaling $\varepsilon = \max(10^{-36}, h^2)$:
+\subsubsection*{Local Polynomial Representation}
+\begin{itemize}
+  \item \emph{Structured Cartesian ($I_{i,j}$):} First- and second-order schemes reconstruct 1D linear polynomials independently along $x$ and $y$ and evaluate fluxes at edge midpoints ($N_q=1$). Third- and fifth-order schemes use Shu's two-pass dimension-by-dimension reconstruction~\cite{Shu1998}: given a 1D slice of cell averages $\{q_m\}$ centered at $q_0$ in local coordinate $\xi \in [-\tfrac{1}{2}, \tfrac{1}{2}]$, Pass~1 constructs a 1D conservative polynomial along the normal direction across the face (e.g., $x$ for vertical faces) and evaluates it at $\xi = \pm\frac{1}{2}$ to obtain face averages (e.g., $\bar{u}_{i+1/2,j}^{L,R} = \frac{1}{\Delta y}\int_{y_{j-1/2}}^{y_{j+1/2}} u(x_{i+1/2}^\mp,y)\,\dd y$); Pass~2 then applies the same 1D reconstruction to those face averages along the tangential direction parallel to the face (i.e., $y$ for vertical faces, and vice versa for horizontal faces) and evaluates it at the $N_q$-point Gauss--Legendre nodes $\xi_q \in (-\tfrac{1}{2},\tfrac{1}{2})$. On any 1D stencil, the zero-mean polynomial of degree $d \in \{1,2\}$ takes the Legendre-centered form
   \begin{equation}
-  \label{eq:weno3z}
-  s_k = 1 + \left(\frac{|\beta_1-\beta_0|}{\beta_k + \varepsilon}\right)^2, \qquad
-  u_L = \frac{2s_0 p_{L,0} + s_1 p_{L,1}}{2s_0 + s_1}, \qquad
-  u_R = \frac{s_0 p_{R,0} + 2s_1 p_{R,1}}{s_0 + 2s_1},
+  \label{eq:struct_poly}
+  p(\xi) = q_0 + c_1 \xi + c_2\Bigl(\xi^2 - \tfrac{1}{12}\Bigr),
   \end{equation}
-  where $p_{L,0}=\frac{1}{2}(q_{-1}+q_0)$, $p_{L,1}=\frac{1}{2}(3q_0-q_1)$, $p_{R,0}=\frac{1}{2}(3q_0-q_{-1})$, and $p_{R,1}=\frac{1}{2}(q_0+q_1)$. In the tangential pass (padding $1$), evaluation at $\xi_\pm = \pm\frac{1}{2\sqrt{3}}$ yields equal positive linear weights $\gamma_0 = \gamma_1 = \frac{1}{2}$ and
-  \[
-  p(\xi_\pm) = q_0 \pm \frac{1}{2\sqrt{3}}\,\frac{s_0 d_0 + s_1 d_1}{s_0 + s_1}.
-  \]
-  Choosing $\varepsilon = h^2$ prevents order reduction at smooth extrema (whereas fixed $\varepsilon=10^{-6}$ with WENO3-JS degrades to $\mathrm{EOC}_1 = 1.99$ in unit tests).
+  since $\int_{-1/2}^{1/2}\xi\,\dd\xi = \int_{-1/2}^{1/2}(\xi^2-\tfrac{1}{12})\,\dd\xi = 0$.
 
-  \item \emph{WENO5-Z ($g=3$, $N_q=3$):} Fifth-order two-pass WENO ($r=3$) on five-cell stencils $\{q_{-2},\dots,q_2\}$ with Jiang--Shu smoothness indicators $\beta_{0,1,2}$~\cite{JiangShu1996} and WENO-Z weights~\cite{Borges2008} using $\tau_5 = |\beta_0 - \beta_2|$ and $\varepsilon = \max(10^{-36}, h^4)$:
+  \item \emph{Unstructured triangular ($K_c$):} With centroid $\mathbf{x}_c$, characteristic size $h_c = \sqrt{|K_c|}$, and scaled coordinates $\hat{\mathbf{x}} = (\hat{x},\hat{y})^T = (\mathbf{x}-\mathbf{x}_c)/h_c$, let $\mathbb{P}_d$ be the space of bivariate polynomials of total degree at most $d$ ($\dim\mathbb{P}_d = 1 + N_d$, with $N_d \in \{0,2,5,14\}$ for $d \in \{0,1,2,4\}$). Reconstructions are expanded in the zero-mean basis
   \begin{equation}
-  \label{eq:weno5z}
-  \tilde{\omega}_k = \gamma_k\left[1 + \left(\frac{|\beta_0-\beta_2|}{\beta_k + \varepsilon}\right)^2\right], \qquad
-  \omega_k = \frac{\tilde{\omega}_k}{\sum_{m=0}^2 \tilde{\omega}_m}.
+  \label{eq:unstruct_poly}
+  p_c(\mathbf{x}) = \bar{u}_c + \sum_{k=1}^{N_d} a_k \phi_{c,k}(\mathbf{x}), \qquad
+  \phi_{c,k}(\mathbf{x}) = \hat{x}^{\alpha_k}\hat{y}^{\beta_k} - M_{\alpha_k,\beta_k}^{(c)}, \qquad
+  M_{\alpha,\beta}^{(c)} = \frac{1}{|K_c|}\int_{K_c} \hat{x}^\alpha \hat{y}^\beta\,\dd x\,\dd y,
   \end{equation}
-  Pass~1 uses linear weights $\boldsymbol{\gamma}^R = (0.1, 0.6, 0.3)$ (reversed for $\boldsymbol{\gamma}^L$) for face averages. Pass~2 reconstructs point values at the three-point Gauss--Legendre nodes $\xi \in \{-\frac{\sqrt{15}}{10}, 0, +\frac{\sqrt{15}}{10}\}$ with quadrature weights $(\frac{5}{18}, \frac{8}{18}, \frac{5}{18})$. The outer nodes have positive optimal weights $d_{0,2}^- = \frac{126}{655} \pm \frac{71\sqrt{15}}{5240}$, $d_1^- = \frac{403}{655}$. At the midpoint $\xi = 0$, the exact linear weights $(-\frac{9}{80}, \frac{49}{40}, -\frac{9}{80})$ are stabilized using the Shi--Hu--Shu splitting~\cite{ShiHuShu2002} ($\theta = 3$):
-  \[
-  u(\xi=0) = \frac{214}{80}\,v^+ - \frac{134}{80}\,v^-,
-  \]
-  with positive split weights $\tilde{\mathbf{d}}^+ = (\frac{9}{214}, \frac{196}{214}, \frac{9}{214})$ and $\tilde{\mathbf{d}}^- = (\frac{9}{67}, \frac{49}{67}, \frac{9}{67})$.
-\end{enumerate}
+  so $\frac{1}{|K_c|}\int_{K_c} p_c\,\dd x\,\dd y = \bar{u}_c$ holds identically. Given a neighbor stencil $\mathcal{S} = \{K_{n_1},\dots,K_{n_m}\}$ ($m > N_d$), the coefficients $\mathbf{a} = (a_1,\dots,a_{N_d})^T$ solve the weighted least-squares problem
+  \begin{equation}
+  \label{eq:unstruct_wls}
+  \min_{\mathbf{a}\in\R^{N_d}} \norm{W(A\mathbf{a} - \mathbf{b})}_2^2, \qquad
+  A_{r,k} = \frac{1}{|K_{n_r}|}\int_{K_{n_r}} \phi_{c,k}(\mathbf{x})\,\dd x\,\dd y, \qquad
+  b_r = \bar{u}_{n_r} - \bar{u}_c,
+  \end{equation}
+  where $W = \operatorname{diag}(w_1,\dots,w_m)$. We use $w_r = \|\mathbf{x}_{n_r}-\mathbf{x}_c\|_2^{-1}$ for $\mathbb{P}_1$ (where $A_{r,\cdot} = \hat{\mathbf{x}}_{n_r}^T$), and $w_r = \min\bigl(1,\, h_c/\|\mathbf{x}_{n_r}-\mathbf{x}_c\|_2\bigr)$ for $\mathbb{P}_2$ (exact parallel-axis moment shifts) and $\mathbb{P}_4$ (7-point degree-5 quadrature with columns equilibrated by $s_{\mathrm{rms}}^{-(\alpha_k+\beta_k)}$, where $s_{\mathrm{rms}}$ is the root-mean-square scaled stencil radius). Each $WA$ is pre-factored via Householder QR, and edge traces use $N_q=3$ Gauss--Legendre nodes for all $\mathbb{P}_1$--$\mathbb{P}_4$ schemes.
+\end{itemize}
 
-\begin{figure}[tbp]
-\centering
-\begin{tikzpicture}[>=Stealth]
-  \begin{scope}[shift={(0,0)}]
-    \def\h{0.62}
-    \draw[step=\h cm, black!20, thin] (-2*\h,-\h) grid (2*\h,2*\h);
-    \draw[thick, black, fill=black!6] (-\h,0) rectangle (\h,\h);
-    \draw[very thick, cWenoThree] (0,-\h) -- (0,2*\h);
-    \foreach \j in {-1,0,1} {
-      \fill[black!75] (-0.16*\h, 0.5*\h + \h*\j) circle (1.4pt);
-    }
-    \draw[->, black, thick] (-1.85*\h, 0.5*\h) -- (-0.34*\h, 0.5*\h);
-    \node[above, font=\scriptsize, fill=white, inner sep=1pt] at (-1.45*\h, 0.62*\h) {Pass 1};
-    \draw[->, cWenoThree, thick] (0.34*\h, -0.82*\h) -- (0.34*\h, 0.18*\h);
-    \node[right, font=\scriptsize, color=cWenoThree, fill=white, inner sep=1pt] at (0.40*\h, -0.42*\h) {Pass 2};
-    \fill[cWenoThree] (0, 0.21*\h) circle (1.8pt);
-    \fill[cWenoThree] (0, 0.79*\h) circle (1.8pt);
-    \node[above, font=\small] at (0, 2.25*\h) {(a) WENO3-Z (3-cell stencil, $\text{pad}=1$)};
-    \node[below, font=\scriptsize, black!75] at (0, -1.25*\h) {$j \in [-1, n_y]$; 2-pt Gauss ($\pm\tfrac{1}{2\sqrt{3}}$)};
-  \end{scope}
 
-  \begin{scope}[shift={(7.8, -0.31)}]
-    \def\h{0.52}
-    \draw[step=\h cm, black!20, thin] (-3*\h,-2*\h) grid (3*\h,3*\h);
-    \draw[thick, black, fill=black!6] (-\h,0) rectangle (\h,\h);
-    \draw[very thick, cWenoFive] (0,-2*\h) -- (0,3*\h);
-    \foreach \j in {-2,-1,0,1,2} {
-      \fill[black!75] (-0.18*\h, 0.5*\h + \h*\j) circle (1.3pt);
-    }
-    \draw[->, black, thick] (-2.75*\h, 0.5*\h) -- (-0.36*\h, 0.5*\h);
-    \node[above, font=\scriptsize, fill=white, inner sep=1pt] at (-2.05*\h, 0.64*\h) {Pass 1 ($x$)};
-    \draw[->, cWenoFive, thick] (0.36*\h, -1.68*\h) -- (0.36*\h, 0.14*\h);
-    \node[right, font=\scriptsize, color=cWenoFive, fill=white, inner sep=1pt] at (0.44*\h, -0.92*\h) {Pass 2 ($y$)};
-    \foreach \py in {0.11, 0.50, 0.89} {\fill[cWenoFive] (0, \py*\h) circle (1.7pt);}
-    \node[above, font=\small] at (0, 3.25*\h) {(b) ENO3 / WENO5-Z (5-cell stencil, $\text{pad}=2$)};
-    \node[below, font=\scriptsize, black!75] at (0, -2.25*\h) {$j \in [-2, n_y+1]$; 3-pt Gauss + SHS midpoint};
-  \end{scope}
-\end{tikzpicture}
-\caption{Two-pass finite volume face reconstruction stencils on Cartesian grids. Pass~1 reconstructs 1D face averages along the normal direction on a ghost-padded strip; Pass~2 evaluates point values at the tangential Gauss--Legendre nodes.}
-\label{fig:stencils}
-\end{figure}
+\subsubsection*{First-Order Monotone Baseline}
+On every cell, the solution is represented by its constant cell average ($p_c(\mathbf{x}) \equiv \bar{u}_c$, $N_q=1$). At each edge midpoint $\mathbf{x}_e$, $u_e^L = \bar{u}_c$ and $u_e^R = \bar{u}_{d(e)}$, where $d(e)$ denotes the adjacent cell across $e$ (or boundary state on $\partial\Omega$). On Cartesian grids~\eqref{eq:fvm_general} becomes
+\begin{align*}
+\frac{\dd \bar{u}_{i,j}}{\dd t} &=
+-\frac{1}{\Delta x}\Bigl(\hat{H}\bigl(\bar{u}_{i,j},\bar{u}_{i+1,j}; \mathbf{x}_{i+1/2,j}, \mathbf{e}_x\bigr)
+- \hat{H}\bigl(\bar{u}_{i-1,j},\bar{u}_{i,j}; \mathbf{x}_{i-1/2,j}, \mathbf{e}_x\bigr)\Bigr) \\
+&\quad -\frac{1}{\Delta y}\Bigl(\hat{H}\bigl(\bar{u}_{i,j},\bar{u}_{i,j+1}; \mathbf{x}_{i,j+1/2}, \mathbf{e}_y\bigr)
+- \hat{H}\bigl(\bar{u}_{i,j-1},\bar{u}_{i,j}; \mathbf{x}_{i,j-1/2}, \mathbf{e}_y\bigr)\Bigr),
+\end{align*}
+and on unstructured triangles
+\[
+\frac{\dd \bar{u}_c}{\dd t} = -\frac{1}{|K_c|} \sum_{e \subset \partial K_c} |e|\, \hat{H}\bigl(\bar{u}_c, \bar{u}_{d(e)}; \mathbf{x}_e, \mathbf{n}_e\bigr).
+\]
 
-\begin{table}[tbp]
-\centering\footnotesize
-\caption{Summary of the six structured and unstructured schemes under unified RK5, together with smooth periodic convergence orders verified by the solver unit-test suite.}
-\label{tab:schemes}
-\begin{tabular}{@{}lcc >{\raggedright\arraybackslash}p{4.7cm} >{\raggedright\arraybackslash}p{4.3cm}@{}}
-\toprule
-Scheme & Order & Quad. & Structured verified $\mathrm{EOC}_1$ & Unstructured verified $\mathrm{EOC}_1$ \\
-\midrule
-First-order & 1 & 1-pt & Monotone Kru\v{z}kov baseline & Monotone Kru\v{z}kov baseline \\
-TVD & 2 & 1 / 3-pt & Linear sine: $2.99$ (MC) & Smooth advection (VK): $2.10$ \\
-ENO2 & 2 & 1 / 3-pt & Linear sine: $1.36$ & Smooth advection: $1.84$ \\
-ENO3 & 3 & 2 / 3-pt & Sine: $2.99$; smooth KPP: $2.99$ & Smooth advection ($P^2$): $2.91$ \\
-WENO3-Z & 3 & 2 / 3-pt & Sine: $3.69$; smooth KPP: $2.97$ & Smooth advection ($P^2$): $2.92$ \\
-WENO5 / CWENO5-Z & 5 & 3-pt & Sine: $4.97$; smooth KPP: $4.94$ & Smooth advection ($P^4$): $5.01$ ($L^\infty$: $5.04$) \\
-\bottomrule
-\end{tabular}
-\end{table}
+\subsubsection*{Second-Order TVD}
+Both structured and unstructured TVD schemes reconstruct a linear polynomial per cell and scale its gradient by a nonlinear limiter so reconstructed extrema stay within neighboring cell-average bounds, clipping gradients to zero at extrema.
 
-\subsection{Unstructured Triangular Reconstructions and Mesh Hierarchies}
-\label{sec:unstruct_schemes}
+\begin{itemize}
+  \item \emph{Structured (MUSCL, $N_q=1$):} Along $x$ (and analogously along $y$), let $\Delta_- = \bar{u}_{i,j} - \bar{u}_{i-1,j}$ and $\Delta_+ = \bar{u}_{i+1,j} - \bar{u}_{i,j}$.
+  \begin{enumerate}
+    \item Candidate slopes are $\Delta_-$ and $\Delta_+$.
+    \item Compute the limited slope $\sigma_i = 0$ if $\Delta_-\Delta_+ \le 0$, and otherwise either $\sigma_i = \operatorname{minmod}(\Delta_-,\Delta_+)$ (Minmod) or $\sigma_i = \operatorname{minmod}\bigl(\tfrac{1}{2}(\Delta_-+\Delta_+),\, 2\Delta_-,\, 2\Delta_+\bigr)$ (MC), where $\operatorname{minmod}(z_1,\dots,z_m) = \operatorname{sgn}(z_1)\min_k|z_k|$ if all $z_k$ share the same sign and $0$ otherwise.
+    \item Evaluate $p(\xi) = \bar{u}_{i,j} + \sigma_i\xi$ at $\xi = \pm\frac{1}{2}$, giving $u_{i+1/2,j}^L = \bar{u}_{i,j} + \frac{1}{2}\sigma_i$ and $u_{i-1/2,j}^R = \bar{u}_{i,j} - \frac{1}{2}\sigma_i$.
+  \end{enumerate}
 
-Triangular meshes are generated with a self-contained Bowyer--Watson Delaunay triangulator supporting two refinement strategies: (i)~\emph{nested} hierarchies, formed by applying five Lloyd centroid-smoothing passes to a base Delaunay triangulation followed by uniform 1-to-4 edge-midpoint refinement (preserving minimum triangle quality $q_{\min}$ across levels and enabling exact area-weighted parent--child restriction); and (ii)~\emph{irregular} hierarchies, built by independently triangulating jittered point sets without smoothing.
+  \item \emph{Unstructured ($\mathbb{P}_1$, $N_q=3$):} Given cell $K_c$ and its vertex-connected neighbor set $\mathcal{S}_c$:
+  \begin{enumerate}
+    \item Solve~\eqref{eq:unstruct_wls} on $\mathcal{S}_c$ for the unconstrained gradient $\mathbf{g}_c = (a_1, a_2)^T$.
+    \item Compute local bounds $\bar{u}_{\max} = \max_{n \in \mathcal{S}_c \cup \{c\}} \bar{u}_n$ and $\bar{u}_{\min} = \min_{n \in \mathcal{S}_c \cup \{c\}} \bar{u}_n$. At each vertex $\mathbf{v} \in \mathcal{V}(K_c)$, let $\Delta_{\mathbf{v}} = \mathbf{g}_c \cdot \hat{\mathbf{x}}_{\mathbf{v}}$ and $\delta_{\mathbf{v}} = \bar{u}_{\max} - \bar{u}_c$ if $\Delta_{\mathbf{v}} > 0$ ($\bar{u}_{\min} - \bar{u}_c$ if $\Delta_{\mathbf{v}} < 0$), and compute (taking $\varphi_{c,\mathbf{v}} = 1$ if $|\Delta_{\mathbf{v}}| \le 10^{-14}$) either the Barth--Jespersen~\cite{BarthJespersen1989} or Venkatakrishnan~\cite{Venkatakrishnan1995} factor:
+    \[
+    \varphi_{c,\mathbf{v}}^{\mathrm{BJ}} = \min\!\left(1,\,\frac{|\delta_{\mathbf{v}}|}{|\Delta_{\mathbf{v}}|}\right), \qquad
+    \varphi_{c,\mathbf{v}}^{\mathrm{VK}} = \min\!\left(1,\,\frac{\delta_{\mathbf{v}}^2 + 2|\delta_{\mathbf{v}}\Delta_{\mathbf{v}}| + \varepsilon_V^2}{\delta_{\mathbf{v}}^2 + 2\Delta_{\mathbf{v}}^2 + |\delta_{\mathbf{v}}\Delta_{\mathbf{v}}| + \varepsilon_V^2}\right),
+    \]
+    with $\varepsilon_V^2 = \max(1,\, u_{\max}-u_{\min})^2 (2h_c)^3$, where $u_{\min}, u_{\max}$ are the global extrema. Set $\varphi_c = \min_{\mathbf{v} \in \mathcal{V}(K_c)} \varphi_{c,\mathbf{v}}$.
+    \item Evaluate $p_c(\mathbf{x}) = \bar{u}_c + \varphi_c\,\mathbf{g}_c \cdot \hat{\mathbf{x}}$ at the 3-point Gauss edge nodes.
+  \end{enumerate}
+\end{itemize}
 
-On each triangle $K_c$ with centroid $\mathbf{x}_c$ and characteristic size $h_c = \sqrt{|K_c|}$, the solver constructs a zero-mean polynomial in scaled coordinates $\hat{\mathbf{x}} = (\mathbf{x}-\mathbf{x}_c)/h_c$:
+
+\subsubsection*{Essentially Non-Oscillatory Schemes (ENO2 and ENO3)}
+Instead of clipping slopes, ENO schemes construct candidate polynomials on multiple shifted or directional stencils and select the locally smoothest one, avoiding discontinuities without losing accuracy at smooth extrema.
+
+\begin{itemize}
+  \item \emph{Structured ENO2 ($N_q=1$):}
+  \begin{enumerate}
+    \item Form the left and right one-sided slopes $\Delta_- = \bar{u}_{i,j} - \bar{u}_{i-1,j}$ and $\Delta_+ = \bar{u}_{i+1,j} - \bar{u}_{i,j}$.
+    \item Select the flatter slope $\sigma_i = \Delta_-$ if $|\Delta_-| < |\Delta_+|$ and $\sigma_i = \Delta_+$ otherwise.
+    \item Evaluate $p(\xi) = \bar{u}_{i,j} + \sigma_i\xi$ at $\xi = \pm\frac{1}{2}$.
+  \end{enumerate}
+
+  \item \emph{Unstructured ENO2 ($\mathbb{P}_1$, $N_q=3$):}
+  \begin{enumerate}
+    \item Solve~\eqref{eq:unstruct_wls} on the central vertex-connected stencil $\mathcal{S}_c$ for $\mathbf{g}_{\mathrm{pref}}$, and form up to $10$ two-neighbor candidate pairs $\{K_{n_a}, K_{n_b}\}$ with $|\det(\hat{\mathbf{x}}_{n_a}, \hat{\mathbf{x}}_{n_b})| / (\|\hat{\mathbf{x}}_{n_a}\|_2 \|\hat{\mathbf{x}}_{n_b}\|_2) \ge 0.35$, solving the exact $2\times 2$ linear systems $[\hat{\mathbf{x}}_{n_a}\ \hat{\mathbf{x}}_{n_b}]^T \mathbf{g}_s = (\bar{u}_{n_a}-\bar{u}_c,\; \bar{u}_{n_b}-\bar{u}_c)^T$.
+    \item Measure smoothness by $\beta(\mathbf{g}) = \|\mathbf{g}\|_2^2$, find $\mathbf{g}_{\mathrm{sec}} = \arg\min_s \beta(\mathbf{g}_s)$, and select $\mathbf{g}_c = \mathbf{g}_{\mathrm{sec}}$ if $4\beta(\mathbf{g}_{\mathrm{sec}}) < \beta(\mathbf{g}_{\mathrm{pref}})$ and $\mathbf{g}_c = \mathbf{g}_{\mathrm{pref}}$ otherwise.
+    \item Evaluate $p_c(\mathbf{x}) = \bar{u}_c + \mathbf{g}_c \cdot \hat{\mathbf{x}}$ at the 3-point Gauss edge nodes.
+  \end{enumerate}
+
+  \item \emph{Structured ENO3 ($N_q=2$):} Applies Shu's two-pass quadratic reconstruction~\cite{Shu1998} on five-cell 1D stencils $\{q_{-2},q_{-1},q_0,q_1,q_2\}$:
+  \begin{enumerate}
+    \item Three candidate quadratic polynomials $p_k(\xi)$ of form~\eqref{eq:struct_poly} live on the three-cell shifts $\mathcal{S}_0=\{q_{-2},q_{-1},q_0\}$, $\mathcal{S}_1=\{q_{-1},q_0,q_1\}$, $\mathcal{S}_2=\{q_0,q_1,q_2\}$, with linear and quadratic coefficients
+    \begin{align*}
+    c_{1,0} &= \tfrac{1}{2}(3q_0-4q_{-1}+q_{-2}), & c_{2,0} &= \tfrac{1}{2}(q_0-2q_{-1}+q_{-2}), \\
+    c_{1,1} &= \tfrac{1}{2}(q_1-q_{-1}), & c_{2,1} &= \tfrac{1}{2}(q_{-1}-2q_0+q_1), \\
+    c_{1,2} &= \tfrac{1}{2}(-3q_0+4q_1-q_2), & c_{2,2} &= \tfrac{1}{2}(q_0-2q_1+q_2).
+    \end{align*}
+    \item Select $k^* \in \{0,1,2\}$ hierarchically via Newton divided differences: let $D^1_+ q_m = q_{m+1}-q_m$ and $D^2 q_m = q_{m+1}-2q_m+q_{m-1}$; if $|D^1_+ q_{-1}| \ge |D^1_+ q_0|$, choose $k^*=1$ when $|D^2 q_0| < |D^2 q_1|$ and $k^*=2$ otherwise; if $|D^1_+ q_{-1}| < |D^1_+ q_0|$, choose $k^*=0$ when $|D^2 q_{-1}| < |D^2 q_0|$ and $k^*=1$ otherwise.
+    \item Evaluate $p_{k^*}(\xi)$ at $\xi = \pm\frac{1}{2}$ in Pass~1 (face averages) and at $\xi_\pm = \pm\frac{1}{2\sqrt{3}}$ in Pass~2, where $\xi_\pm^2 - \frac{1}{12} = 0$ cancels $c_2$ so $p_{k^*}(\xi_\pm) = q_0 \pm \frac{c_{1,k^*}}{2\sqrt{3}}$.
+  \end{enumerate}
+
+  \item \emph{Unstructured ENO3 ($\mathbb{P}_2$, $N_q=3$):}
+  \begin{enumerate}
+    \item Solve~\eqref{eq:unstruct_wls} on a central stencil $\mathcal{S}_{\mathrm{pref}}$ ($9$--$16$ nearest neighbors, condition number $\kappa < 500$) for $p_{\mathrm{pref}} \in \mathbb{P}_2$, and on up to $6$ directional stencils $\mathcal{S}_s$ along $\mathbf{d}_s = (\cos(s\pi/3),\sin(s\pi/3))^T$ ($6$--$9$ neighbors in the forward cone $\mathbf{d}_s \cdot \hat{\mathbf{x}}_n / \|\hat{\mathbf{x}}_n\|_2 \ge -0.2$ with $\kappa < 150$) for directional quadratics $p_s \in \mathbb{P}_2$.
+    \item Measure smoothness of each $p \in \mathbb{P}_2$ by its scaled Sobolev semi-norm squared over $K_c$,
+    \begin{equation}
+    \label{eq:beta_p2}
+    \beta_{\mathbb{P}_2}(p) = \sum_{1 \le |\alpha| \le 2} \frac{1}{|K_c|}\int_{K_c} \bigl|\partial_{\hat{\mathbf{x}}}^\alpha p(\mathbf{x})\bigr|^2\,\dd x\,\dd y,
+    \end{equation}
+    evaluated analytically from $M_{2,0}^{(c)}, M_{1,1}^{(c)}, M_{0,2}^{(c)}$. Find $p_{\mathrm{sec}} = \arg\min_s \beta_{\mathbb{P}_2}(p_s)$ and select $p_c = p_{\mathrm{sec}}$ if $4\beta_{\mathbb{P}_2}(p_{\mathrm{sec}}) < \beta_{\mathbb{P}_2}(p_{\mathrm{pref}})$ and $p_c = p_{\mathrm{pref}}$ otherwise.
+    \item Evaluate $p_c(\mathbf{x})$ at the 3-point Gauss edge nodes.
+  \end{enumerate}
+\end{itemize}
+
+
+\subsubsection*{Weighted and Central WENO Schemes (WENO3-Z, WENO5-Z, and CWENO5-Z)}
+Rather than choosing a single stencil discontinuously, WENO schemes take a convex combination $\sum_m \omega_m p_m$ of all candidate polynomials $p_m$ with target linear weights $\gamma_m$ ($\sum_m \gamma_m = 1$) whose linear blend attains higher formal accuracy than each individual candidate. Using the WENO-Z weights~\cite{Borges2008,DonBorges2013},
 \begin{equation}
-\label{eq:unstruct_poly}
-p_c(\mathbf{x}) = \bar{u}_c + \sum_{k=1}^{N_d} a_k \Bigl(\hat{x}^{p_k}\hat{y}^{q_k} - M_{p_k,q_k}^{(c)}\Bigr), \qquad
-M_{p,q}^{(c)} = \frac{1}{|K_c|}\int_{K_c} \hat{x}^p \hat{y}^q\,\dd x\,\dd y,
+\label{eq:wenoz_gen}
+\tilde{\omega}_m = \gamma_m\left[1 + \left(\frac{\tau}{\beta_m + \varepsilon}\right)^r\right], \qquad
+\omega_m = \frac{\tilde{\omega}_m}{\sum_\ell \tilde{\omega}_\ell},
 \end{equation}
-with $N_d \in \{0, 2, 5, 14\}$ for $P^0, P^1, P^2, P^4$. Because every basis function has zero mean over $K_c$ ($M_{1,0}^{(c)} = M_{0,1}^{(c)} = 0$), local conservation holds identically without Lagrange constraints. All least-squares stencil matrices are pre-factored once via Householder QR and solved in place at each RK stage; edge fluxes use 3-point Gauss--Legendre quadrature for all reconstructed schemes.
+smooth regions satisfy $\omega_m \to \gamma_m$ (with grid-scaled $\varepsilon$ preserving accuracy at smooth critical points), while discontinuities drive $\omega_m \to 0$ on troubled stencils. On unstructured triangles, Central WENO (CWENO)~\cite{Levy1999,Cravero2018} pairs one high-order central polynomial $p_{\mathrm{opt}} \in \mathbb{P}_4$ with $S \le 6$ directional $\mathbb{P}_2$ sectors via the central candidate
+\begin{equation}
+\label{eq:cweno_p0}
+p_0 = \frac{1}{\lambda_0}\left(p_{\mathrm{opt}} - \sum_{s=1}^{S} \lambda_s p_s\right), \qquad \lambda_0 \in (0,1), \quad \lambda_s = \frac{1-\lambda_0}{S},
+\end{equation}
+so smooth flow recovers $\lambda_0 p_0 + \sum_{s=1}^S \lambda_s p_s = p_{\mathrm{opt}}$ while discontinuities fall back to a $\mathbb{P}_2$ sector.
 
-\begin{enumerate}
-  \item \emph{First-order ($P^0$):} Piecewise-constant averages with exact linear flux rates or midpoint Rusanov fluxes.
-  \item \emph{TVD ($P^1$, 2 coefficients):} Inverse-distance weighted least-squares gradient over the vertex-connected neighborhood ($\ge 6$ neighbors), limited at triangle vertices with either Barth--Jespersen~\cite{BarthJespersen1989} (Problems~1--3) or the smooth Venkatakrishnan limiter~\cite{Venkatakrishnan1995} with $\varepsilon^2 = u_{\mathrm{scale}}^2(2h_c)^3$ (Problem~4).
-  \item \emph{ENO2 ($P^1$, 2 coefficients):} Compares the central weighted least-squares gradient against up to 10 well-conditioned two-neighbor simplex pairs ($|\det|/(l_a l_b) \ge 0.35$), switching to the minimum-norm pair if $4\beta_{\mathrm{sec}} < \beta_{\mathrm{pref}}$.
-  \item \emph{ENO3 and WENO3-Z ($P^2$, 5 coefficients):} Fits a central quadratic stencil (9--16 neighbors, $\kappa_R < 500$) and up to 6 overlapping $60^\circ$ directional sectors (6--9 neighbors, $\kappa_R < 150$) using exact parallel-axis moment shifts. Smoothness indicators evaluate the exact scaled $H^1 + H^2$ semi-norm squared over $K_c$. ENO3 switches to the smoothest sector when $4\beta_{\mathrm{sec}} < \beta_{\mathrm{pref}}$; WENO3-Z forms a central-biased WENO-Z blend~\cite{DumbserKaeser2007} with $\lambda_{\mathrm{central}} = 100$, $\lambda_s = 1$, $\tau = \max_s|\beta_{\mathrm{pref}} - \beta_s|$, $\varepsilon = \max(10^{-30}, h_c^4)$, and exponent $q=4$.
-  \item \emph{CWENO5-Z ($P^4$, 14 coefficients):} Follows the central WENO construction~\cite{Levy1999,Cravero2018}. An optimal quartic polynomial $p_{\mathrm{opt}} \in P^4$ is fitted over 24--44 nearest neighbors using 7-point degree-5 triangle integration and RMS stencil-radius column equilibration, alongside up to $S \le 6$ well-conditioned ($\kappa_R < 25$) directional $P^2$ sectors. Defining the central candidate
-  \begin{equation}
-  \label{eq:cweno_p0}
-  p_0 = \frac{1}{\lambda_0}\left(p_{\mathrm{opt}} - \sum_{s=1}^{S} \lambda_s p_s\right), \qquad
-  \lambda_0 = 0.85, \quad \lambda_s = \frac{1 - \lambda_0}{S},
-  \end{equation}
-  recovers $p_{\mathrm{opt}} \in P^4$ in smooth regions while falling back cleanly to a directional $P^2$ sector across discontinuities. Smoothness indicators are evaluated as quadratic forms $\beta(p) = \mathbf{a}^T \mathbf{S}_c \mathbf{a}$, where the rotationally invariant $14\times 14$ oscillation matrix
-  \[
-  (\mathbf{S}_c)_{ij} = \sum_{m=1}^{4} \sum_{r=0}^{m} \binom{m}{r} \frac{1}{|K_c|} \int_{K_c}
-  \bigl(\partial_{\hat{x}}^{m-r}\partial_{\hat{y}}^r \phi_i\bigr)
-  \bigl(\partial_{\hat{x}}^{m-r}\partial_{\hat{y}}^r \phi_j\bigr)\,\dd x\,\dd y
-  \]
-  is integrated exactly with a 12-point degree-6 Dunavant rule~\cite{Dunavant1985}. Nonlinear weights use $\tau = |\beta_0 - \min_s \beta_s|$, $\varepsilon = \max(10^{-30}, h_c^4)$, and $\tilde{\omega}_m = \lambda_m\bigl(1 + (\tau/(\beta_m+\varepsilon))^3\bigr)$.
-\end{enumerate}
+\begin{itemize}
+  \item \emph{Structured WENO3-Z ($N_q=2$):} Uses two-pass reconstruction on three-cell 1D stencils $\{q_{-1},q_0,q_1\}$:
+  \begin{enumerate}
+    \item Form two linear candidates of form~\eqref{eq:struct_poly} ($c_2=0$) on $\{q_{-1},q_0\}$ and $\{q_0,q_1\}$ with slopes $d_0 = q_0 - q_{-1}$ and $d_1 = q_1 - q_0$, namely $p_0(\xi) = q_0 + d_0\xi$ and $p_1(\xi) = q_0 + d_1\xi$.
+    \item Compute $\beta_k = d_k^2$, $\tau = |\beta_1-\beta_0|$, and weights~\eqref{eq:wenoz_gen} with $r=2$ and $\varepsilon=\max(10^{-36},h^2)$ ($h=\Delta x$ or $\Delta y$), using linear weights $\boldsymbol{\gamma}^+ = (\tfrac{1}{3},\tfrac{2}{3})$ at $\xi=+\tfrac{1}{2}$, $\boldsymbol{\gamma}^- = (\tfrac{2}{3},\tfrac{1}{3})$ at $\xi=-\tfrac{1}{2}$ in Pass~1, and $\boldsymbol{\gamma} = (\tfrac{1}{2},\tfrac{1}{2})$ at $\xi_\pm = \pm\frac{1}{2\sqrt{3}}$ in Pass~2.
+    \item Evaluate the convex combination $\sum_{k=0}^1 \omega_k p_k(\xi)$ at $\xi=\pm\frac{1}{2}$ (Pass~1) and $\xi_\pm = \pm\frac{1}{2\sqrt{3}}$ (Pass~2).
+  \end{enumerate}
 
-\begin{figure}[tbp]
-\centering
-\begin{tikzpicture}[>=Stealth]
-  \def\S{3.75}
-  % (a) Problem 1: Diagonal Band
-  \begin{scope}[shift={(0,5.50)}]
-    \fill[black!5] (0,0) rectangle (\S,\S);
-    \begin{scope}
-      \clip (0,0) rectangle (\S,\S);
-      \foreach \k in {1,...,9} {
-        \draw[black!12, very thin] (\k*\S/10,0) -- (\k*\S/10,\S);
-        \draw[black!12, very thin] (0,\k*\S/10) -- (\S,\k*\S/10);
-      }
-      \fill[black!22] (0,0) -- (0,0.2*\S) -- (0.8*\S,\S) -- (\S,\S) -- (\S,0.8*\S) -- (0.2*\S,0) -- cycle;
-      \draw[black, thin] (0,0.2*\S) -- (0.8*\S,\S);
-      \draw[black, thin] (0.2*\S,0) -- (\S,0.8*\S);
-      \draw[->, black, thick] (0.26*\S,0.26*\S) -- (0.56*\S,0.56*\S);
-      \node[black, font=\scriptsize, rotate=45, above] at (0.39*\S,0.42*\S) {$\mathbf{a}=(1,1)^T$};
-      \node[black, font=\scriptsize] at (0.76*\S,0.76*\S) {$u_0=1$};
-      \node[black, font=\scriptsize] at (0.23*\S,0.82*\S) {$u_0=0$};
-    \end{scope}
-    \draw[black, semithick] (0,0) rectangle (\S,\S);
-    \node[below, font=\scriptsize] at (0,0) {$0$};
-    \node[below, font=\scriptsize] at (\S,0) {$1$};
-    \node[left, font=\scriptsize] at (0,\S) {$1$};
-    \node[above, font=\small] at (0.5*\S,\S+0.06) {(a) Problem~1: Diagonal transport};
-    \node[below, font=\scriptsize] at (0.5*\S,-0.24) {$u_t+u_x+u_y=0$, $|y-x|<0.2$, $T=1$};
-  \end{scope}
+  \item \emph{Unstructured WENO3-Z ($\mathbb{P}_2$, $N_q=3$):}
+  \begin{enumerate}
+    \item Form the central quadratic $p_{\mathrm{pref}}$ and $S \le 6$ directional $\mathbb{P}_2$ sectors $\{p_s\}_{s=1}^S$ identically to Unstructured ENO3.
+    \item Evaluate $\beta_{\mathbb{P}_2}$ from~\eqref{eq:beta_p2}, set $\tau = \max_{1\le s\le S}|\beta_{\mathbb{P}_2}(p_{\mathrm{pref}}) - \beta_{\mathbb{P}_2}(p_s)|$, and compute WENO-Z weights~\eqref{eq:wenoz_gen} with $r=4$, $\varepsilon=\max(10^{-30}, h_c^4)$, and central-biased linear weights~\cite{DumbserKaeser2007} $\gamma_{\mathrm{pref}} = 100/(100+S)$, $\gamma_s = 1/(100+S)$.
+    \item Assemble $p_c = \omega_{\mathrm{pref}} p_{\mathrm{pref}} + \sum_{s=1}^S \omega_s p_s$ and evaluate at the 3-point Gauss edge nodes.
+  \end{enumerate}
 
-  % (b) Problem 2: Tube Transport
-  \begin{scope}[shift={(5.35,6.25)}]
-    \def\TW{7.60} \def\TH{1.90}
-    \fill[black!5] (0,0) rectangle (\TW,\TH);
-    \foreach \k in {1,...,15} {
-      \draw[black!12, very thin] (\k*\TW/16,0) -- (\k*\TW/16,\TH);
-    }
-    \foreach \k in {1,...,3} {
-      \draw[black!12, very thin] (0,\k*\TH/4) -- (\TW,\k*\TH/4);
-    }
-    \fill[black!28] (0.125*\TW, 0.25*\TH) rectangle (0.25*\TW, 0.75*\TH);
-    \draw[black, thin] (0.125*\TW, 0.25*\TH) rectangle (0.25*\TW, 0.75*\TH);
-    \draw[black, dashed, semithick] (0.625*\TW, 0.25*\TH) rectangle (0.75*\TW, 0.75*\TH);
-    \draw[->, black, thick] (0.28*\TW, 0.50*\TH) -- (0.60*\TW, 0.50*\TH)
-      node[midway, above, font=\scriptsize] {$\mathbf{a}=(1,0)^T$, $T=2$};
-    \node[font=\scriptsize] at (0.1875*\TW, 0.50*\TH) {$S_0$};
-    \node[font=\scriptsize] at (0.6875*\TW, 0.50*\TH) {$S(T)$};
-    \draw[black, semithick] (0,0) rectangle (\TW,\TH);
-    \node[below, font=\scriptsize] at (0,0) {$0$};
-    \node[below, font=\scriptsize] at (\TW,0) {$4$};
-    \node[left, font=\scriptsize] at (0,\TH) {$1$};
-    \node[above, font=\small] at (0.5*\TW,\TH+0.06) {(b) Problem~2: Tube transport};
-    \node[below, font=\scriptsize] at (0.5*\TW,-0.22) {$u_t+u_x=0$ on $(0,4)\times(0,1)$, $S_0=[0.5,1]\times[0.25,0.75]$};
-  \end{scope}
+  \item \emph{Structured WENO5-Z ($N_q=3$):} Uses two-pass reconstruction on five-cell 1D stencils $\{q_{-2},\dots,q_2\}$:
+  \begin{enumerate}
+    \item Form the exact same three quadratic polynomials $p_0(\xi), p_1(\xi), p_2(\xi)$ on $\{q_{-2},q_{-1},q_0\}$, $\{q_{-1},q_0,q_1\}$, $\{q_0,q_1,q_2\}$ as in Structured ENO3.
+    \item Compute the Jiang--Shu smoothness indicators~\cite{JiangShu1996}
+    \begin{align*}
+    \beta_0 &= \tfrac{13}{12}(q_{-2}-2q_{-1}+q_0)^2 + \tfrac{1}{4}(q_{-2}-4q_{-1}+3q_0)^2,\\
+    \beta_1 &= \tfrac{13}{12}(q_{-1}-2q_0+q_1)^2 + \tfrac{1}{4}(q_{-1}-q_1)^2,\\
+    \beta_2 &= \tfrac{13}{12}(q_0-2q_1+q_2)^2 + \tfrac{1}{4}(3q_0-4q_1+q_2)^2,
+    \end{align*}
+    and WENO-Z weights~\eqref{eq:wenoz_gen} with $\tau = |\beta_0-\beta_2|$, $r=2$, and $\varepsilon=\max(10^{-36},h^4)$.
+    \item In Pass~1, blend $\sum_{k=0}^2 \omega_k p_k(\pm\tfrac{1}{2})$ using $\boldsymbol{\gamma}^+=(0.1,0.6,0.3)$ at $\xi=+\frac{1}{2}$ and $\boldsymbol{\gamma}^-=(0.3,0.6,0.1)$ at $\xi=-\frac{1}{2}$. In Pass~2, evaluate at the 3-point Gauss nodes $\xi \in \{-\frac{\sqrt{15}}{10}, 0, +\frac{\sqrt{15}}{10}\}$: at $\xi = \mp\frac{\sqrt{15}}{10}$, use positive fifth-order weights $d_0^- = \frac{126}{655} + \frac{71\sqrt{15}}{5240}$, $d_1^- = \frac{403}{655}$, $d_2^- = \frac{126}{655} - \frac{71\sqrt{15}}{5240}$ (reversed for $+\frac{\sqrt{15}}{10}$); at the midpoint $\xi=0$, where exact weights $(-\frac{9}{80}, \frac{49}{40}, -\frac{9}{80})$ are signed, apply the Shi--Hu--Shu splitting~\cite{ShiHuShu2002} ($\theta=3$):
+    \begin{equation}
+    \label{eq:shs}
+    u(\xi=0) = \frac{214}{80}\sum_{k=0}^2 \omega_k^+ p_k(0) - \frac{134}{80}\sum_{k=0}^2 \omega_k^- p_k(0),
+    \end{equation}
+    with positive split linear weights $\tilde{\mathbf{d}}^+ = (\frac{9}{214}, \frac{196}{214}, \frac{9}{214})$ and $\tilde{\mathbf{d}}^- = (\frac{9}{67}, \frac{49}{67}, \frac{9}{67})$.
+  \end{enumerate}
 
-  % (c) Problem 3: Nonconvex KPP
-  \begin{scope}[shift={(0,0)}]
-    \fill[black!5] (0,0) rectangle (\S,\S);
-    \begin{scope}
-      \clip (0,0) rectangle (\S,\S);
-      \foreach \k in {1,...,9} {
-        \draw[black!12, very thin] (\k*\S/10,0) -- (\k*\S/10,\S);
-        \draw[black!12, very thin] (0,\k*\S/10) -- (\S,\k*\S/10);
-      }
-      \fill[black!28] (0.5*\S,0.5*\S) circle (0.20*\S);
-      \draw[black, thin] (0.5*\S,0.5*\S) circle (0.20*\S);
-      \draw[->, black, semithick] (0.5*\S,0.5*\S) ++(25:0.12*\S) arc (25:140:0.12*\S);
-      \node[black, font=\scriptsize] at (0.5*\S,0.46*\S) {$\tfrac{7\pi}{2}$};
-      \node[black, font=\scriptsize] at (0.24*\S,0.82*\S) {$u_0=\tfrac{\pi}{4}$};
-      \node[black, font=\scriptsize] at (0.71*\S,0.16*\S) {$x^2+y^2\le 1$};
-    \end{scope}
-    \draw[black, semithick] (0,0) rectangle (\S,\S);
-    \node[below, font=\scriptsize] at (0,0) {$-2.5$};
-    \node[below, font=\scriptsize] at (\S,0) {$2.5$};
-    \node[left, font=\scriptsize] at (0,\S) {$2.5$};
-    \node[above, font=\small] at (0.5*\S,\S+0.06) {(c) Problem~3: Nonconvex KPP};
-    \node[below, font=\scriptsize] at (0.5*\S,-0.22) {$u_t+(\sin u)_x+(\cos u)_y=0$, $T=1$};
-  \end{scope}
-
-  % (d) Problem 4: Smooth Rotation
-  \begin{scope}[shift={(7.25,0)}]
-    \fill[black!5] (0,0) rectangle (\S,\S);
-    \begin{scope}
-      \clip (0,0) rectangle (\S,\S);
-      \foreach \k in {1,...,9} {
-        \draw[black!12, very thin] (\k*\S/10,0) -- (\k*\S/10,\S);
-        \draw[black!12, very thin] (0,\k*\S/10) -- (\S,\k*\S/10);
-      }
-      \draw[black!65, dashed, semithick] (0.5*\S,0.5*\S) circle (0.20*\S);
-      \fill[black!18] (0.40*\S,0.70*\S) ellipse [x radius=0.045*\S, y radius=0.075*\S];
-      \fill[black!18] (0.60*\S,0.70*\S) ellipse [x radius=0.045*\S, y radius=0.075*\S];
-      \fill[black!38] (0.50*\S,0.70*\S) ellipse [x radius=0.058*\S, y radius=0.090*\S];
-      \draw[black, thin] (0.50*\S,0.70*\S) ellipse [x radius=0.058*\S, y radius=0.090*\S];
-      \fill[black] (0.5*\S,0.5*\S) circle (1.3pt);
-      \draw[->, black, thick] (0.5*\S,0.5*\S) ++(-40:0.20*\S) arc (-40:30:0.20*\S);
-      \node[black, font=\scriptsize] at (0.50*\S,0.87*\S) {$(0.5, 0.70)$};
-      \node[black, font=\scriptsize] at (0.50*\S,0.40*\S) {$\omega = 2\pi$};
-    \end{scope}
-    \draw[black, semithick] (0,0) rectangle (\S,\S);
-    \node[below, font=\scriptsize] at (0,0) {$0$};
-    \node[below, font=\scriptsize] at (\S,0) {$1$};
-    \node[left, font=\scriptsize] at (0,\S) {$1$};
-    \node[above, font=\small] at (0.5*\S,\S+0.06) {(d) Problem~4: Smooth rotation};
-    \node[below, font=\scriptsize] at (0.5*\S,-0.22) {$\mathbf{v}=(-2\pi(y-\tfrac{1}{2}),\,2\pi(x-\tfrac{1}{2}))^T$, $T=1$};
-  \end{scope}
-\end{tikzpicture}
-\caption{Domains, initial data $u_0$, and transport kinematics for the four benchmark problems, each solved on both structured Cartesian and unstructured Delaunay meshes.}
-\label{fig:domains}
-\end{figure}
-
-\FloatBarrier
+  \item \emph{Unstructured CWENO5-Z ($\mathbb{P}_4$, $N_q=3$):}
+  \begin{enumerate}
+    \item Solve the column-equilibrated $\mathbb{P}_4$ system~\eqref{eq:unstruct_wls} over the $24$--$44$ nearest neighbors for $p_{\mathrm{opt}}\in\mathbb{P}_4$, and build up to $S \le 6$ directional $\mathbb{P}_2$ sectors $p_s$ ($\kappa < 25$) from the $24$ nearest neighbors; define $p_0 \in \mathbb{P}_4$ via~\eqref{eq:cweno_p0} with $\lambda_0 = 0.85$.
+    \item Evaluate smoothness of $p(\mathbf{x}) = \bar{u}_c + \sum_{k=1}^{14} a_k \phi_{c,k}(\mathbf{x})$ via $\beta_{\mathbb{P}_4}(p) = \mathbf{a}^T \mathbf{S}_c \mathbf{a}$, with the $14\times 14$ oscillation matrix
+    \begin{equation}
+    \label{eq:smat}
+    (\mathbf{S}_c)_{ij} = \sum_{m=1}^{4}\sum_{r=0}^{m} \binom{m}{r} \frac{1}{|K_c|}\int_{K_c}
+    \bigl(\partial_{\hat{x}}^{m-r}\partial_{\hat{y}}^r \phi_{c,i}\bigr)
+    \bigl(\partial_{\hat{x}}^{m-r}\partial_{\hat{y}}^r \phi_{c,j}\bigr)\,\dd x\,\dd y
+    \end{equation}
+    precomputed by a 12-point degree-6 Dunavant rule~\cite{Dunavant1985}, and compute WENO-Z weights~\eqref{eq:wenoz_gen} with linear weights $\lambda_m$, $\tau = |\beta_{\mathbb{P}_4}(p_0) - \min_s \beta_{\mathbb{P}_4}(p_s)|$, $r=3$, and $\varepsilon = \max(10^{-30}, h_c^4)$.
+    \item Assemble $p_c = \omega_0 p_0 + \sum_{s=1}^S \omega_s p_s$ and evaluate at the 3-point Gauss edge nodes.
+  \end{enumerate}
+\end{itemize}
 
 %======================================================================
 \section{Problem 1: Oblique Diagonal Band Transport}
 \label{sec:p1}
 %======================================================================
 
-On $\Omega = (0,1)^2$ up to $T = 1.0$ ($\mathrm{CFL}=0.45$), we solve
+\subsection*{Problem Setup}
+
+On $\Omega = (0,1)^2$ and $t \in [0, 1]$, we solve the linear advection equation with $\mathbf{a} = (1,1)^T$:
 \begin{equation}
 \label{eq:p1}
-\frac{\partial u}{\partial t} + \frac{\partial u}{\partial x} + \frac{\partial u}{\partial y} = 0, \qquad
-u_0(x,y) = \mathbf{1}_{\{|y-x|<0.2\}},
+\begin{cases}
+\partial_t u + \partial_x u + \partial_y u = 0 & \text{in } \Omega \times (0,1), \\
+u(x,y,0) = u_0(x,y) = \mathbf{1}_{\{|y-x| < 0.2\}} & \text{in } \Omega, \\
+u(0,y,t) = \mathbf{1}_{\{y < 0.2\}},\quad u(x,0,t) = \mathbf{1}_{\{x < 0.2\}} & \text{on inflow } \Gamma_-,
+\end{cases}
 \end{equation}
-with exact Dirichlet inflow along $x=0$ and $y=0$ and outflow along $x=1$ and $y=1$. Because $u_0$ is constant along characteristics $y - x = \text{const}$, the exact solution is stationary ($u(x,y,T) = u_0(x,y)$).
+with zero-gradient outflow on $x=1$ and $y=1$, $\mathrm{CFL} = 0.45$, and exact polygon--band clipping for $\bar{u}_c(0)$. Since $u_0$ is constant along characteristics $y - x = \text{const}$, the exact solution is stationary, $u(x,y,t) = u_0(x,y)$. Because the solution is purely discontinuous, TVD uses the MC limiter (structured) and Barth--Jespersen (unstructured).
 
-For the explicit first-order upwind scheme on a uniform Cartesian grid ($\Delta x = \Delta y = h$, $\nu = \Delta t/h$), Taylor expansion yields the modified equation $u_t + u_x + u_y = \nabla\cdot(D_{\mathrm{num}}\nabla u) + O(h^2)$ with $D_{\mathrm{num}} = \frac{h}{2}\bigl(\begin{smallmatrix}1-\nu & -\nu\\ -\nu & 1-\nu\end{smallmatrix}\bigr)$. Projecting perpendicular to $\mathbf{a} = (1,1)^T$ along $\mathbf{r} = \frac{1}{\sqrt{2}}(-1,1)^T$ cancels $\nu$ identically:
-\begin{equation}
-\label{eq:nu_perp}
-\nu_\perp = \mathbf{r}^T D_{\mathrm{num}}\,\mathbf{r} = \frac{h}{2}.
-\end{equation}
-Thus first-order cross-wind smearing scales as $\sqrt{\nu_\perp t} \sim O(h^{1/2})$, matching the general asymptotic $L^1$ rate $h^{p/(p+1)}$ across a linear contact discontinuity ($0.50, 0.67, 0.75, 0.83$ for $p = 1, 2, 3, 5$).
+On a uniform Cartesian grid ($\Delta x = \Delta y = h$, $\nu = \Delta t/h$), Taylor expansion of explicit first-order upwind gives numerical diffusion tensor $D_{\mathrm{num}} = \frac{h}{2}\bigl(\begin{smallmatrix} 1-\nu & -\nu \\ -\nu & 1-\nu \end{smallmatrix}\bigr)$. Projecting perpendicular to $\mathbf{a}$ along $\mathbf{r} = \frac{1}{\sqrt{2}}(-1,1)^T$ yields a $\nu$-independent cross-wind diffusivity $\nu_\perp = \mathbf{r}^T D_{\mathrm{num}}\mathbf{r} = h/2$. First-order contact thickness therefore scales as $\mathcal{O}(h^{1/2})$, matching the asymptotic $L^1$ contact rate $\mathcal{O}(h^{p/(p+1)})$ ($0.50, 0.67, 0.75, 0.83$ for $p=1,2,3,5$).
 
 \subsection{Structured Cartesian Results}
+
+We compute on $N \times N$ grids with $N \in \{40, 80, 160, 320\}$ (Figure~\ref{fig:p1_fields}, Table~\ref{tab:p1_struct}).
 
 \begin{figure}[tbp]
 \centering
@@ -478,7 +359,7 @@ Thus first-order cross-wind smearing scales as $\sqrt{\nu_\perp t} \sim O(h^{1/2
     \end{scope}
   }
   \begin{scope}[shift={(14.20,0.65)}]
-    \node[anchor=south west, inner sep=0pt] at (0,0) {\includegraphics[width=0.30cm, height=7.6cm]{cbar_teal_v.png}};
+    \node[anchor=south west, inner sep=0pt] at (0,0) {\includegraphics[width=0.30cm, height=7.6cm]{cbar_paraview_v.png}};
     \draw[black, thin] (0,0) rectangle (0.30,7.6);
     \foreach \val/\frac in {0.0/0, 0.25/0.25, 0.50/0.5, 0.75/0.75, 1.0/1.0} {
       \draw[black, thin] (0.30,\frac*7.6) -- (0.39,\frac*7.6) node[right, font=\scriptsize] {\val};
@@ -486,144 +367,63 @@ Thus first-order cross-wind smearing scales as $\sqrt{\nu_\perp t} \sim O(h^{1/2
     \node[above, font=\scriptsize] at (0.15,7.7) {$u$};
   \end{scope}
 \end{tikzpicture}
-\caption{Problem~1 structured solution at $T=1.0$ on the $320\times 320$ Cartesian grid (shared $[0,1]$ scale). Dashed white lines indicate the exact contact edges $y = x \pm 0.2$.}
+\caption{Problem~1 structured solution at $T=1.0$ on the $320\times 320$ Cartesian grid (shared $[0,1]$ scale). Dashed white lines mark the exact contact edges $y = x \pm 0.2$.}
 \label{fig:p1_fields}
-\end{figure}
-
-\begin{figure}[tbp]
-\centering
-\begin{tikzpicture}[>=Stealth]
-  \begin{scope}[shift={(0,0)}]
-    \def\PW{5.6} \def\PH{4.2}
-    \foreach \yt/\lbl in {0.2339/{$5\cdot 10^{-3}$}, 0.9603/{$10^{-2}$}, 1.6868/{$2\cdot 10^{-2}$}, 2.6472/{$5\cdot 10^{-2}$}, 3.3736/{$10^{-1}$}, 4.1001/{$2\cdot 10^{-1}$}} {
-      \draw[black!12, thin] (0,\yt) -- (\PW,\yt);
-      \draw[black, thin] (0,\yt) -- (-0.08,\yt) node[left, font=\tiny] {\lbl};
-    }
-    \foreach \xt/\lbl in {0.4211/{$1/320$}, 2.0083/{$1/160$}, 3.5954/{$1/80$}, 5.1825/{$1/40$}} {
-      \draw[black!12, thin] (\xt,0) -- (\xt,\PH);
-      \draw[black, thin] (\xt,0) -- (\xt,-0.08) node[below, font=\tiny] {\lbl};
-    }
-    \draw[dotted, black!60, thick] plot coordinates {\pOneSlopeHalf};
-    \node[font=\tiny, black!70, below] at (2.15,2.98) {$h^{1/2}$};
-    \draw[dotted, black!60, thick] plot coordinates {\pOneSlopeTwoThirds};
-    \node[font=\tiny, black!70, anchor=west] at (0.85,1.46) {$h^{2/3}$};
-    \draw[dotted, black!60, thick] plot coordinates {\pOneSlopeFiveSixths};
-    \node[font=\tiny, black!70, below right] at (1.65,0.62) {$h^{5/6}$};
-
-    \draw[cFirst, thick, mark=*, mark size=1.3pt] plot coordinates {\pOneConvFirst};
-    \draw[cEnoTwo, thick, dashdotted, mark=o, mark size=1.4pt] plot coordinates {\pOneConvEnoTwo};
-    \draw[cWenoThree, thick, densely dotted, mark=diamond, mark size=1.5pt] plot coordinates {\pOneConvWenoThree};
-    \draw[cEnoThree, thick, mark=square*, mark size=1.2pt] plot coordinates {\pOneConvEnoThree};
-    \draw[cTvd, thick, densely dashed, mark=triangle*, mark size=1.5pt] plot coordinates {\pOneConvTvd};
-    \draw[cWenoFive, thick, mark=diamond*, mark size=1.6pt] plot coordinates {\pOneConvWenoFive};
-
-    \draw[black, thin] (0,0) rectangle (\PW,\PH);
-    \node[above, font=\footnotesize] at (0.5*\PW,\PH+0.08) {(a) Structured $L^1$ error convergence};
-    \node[below, font=\scriptsize] at (0.5*\PW,-0.34) {Mesh spacing $h=1/N$};
-    \node[rotate=90, anchor=south, font=\scriptsize] at (-1.18,0.5*\PH) {$L^1$ error};
-    \node[anchor=south east, fill=white, draw=black!35, thin, inner sep=2.5pt, font=\tiny] at (\PW-0.10,0.08) {%
-      \begin{tabular}{@{}ll@{}}
-      \textcolor{cFirst}{\rule[2pt]{8pt}{1.1pt}} & First-order \\
-      \textcolor{cEnoTwo}{\rule[2pt]{4.5pt}{1.0pt}\hspace{1pt}\rule[2pt]{1.5pt}{1.0pt}} & ENO2 \\
-      \textcolor{cWenoThree}{\rule[2pt]{1.5pt}{1.1pt}\hspace{1pt}\rule[2pt]{1.5pt}{1.1pt}\hspace{1pt}\rule[2pt]{1.5pt}{1.1pt}} & WENO3-Z \\
-      \textcolor{cEnoThree}{\rule[2pt]{8pt}{1.1pt}} & ENO3 \\
-      \textcolor{cTvd}{\rule[2pt]{3.5pt}{1.1pt}\hspace{1pt}\rule[2pt]{3.5pt}{1.1pt}} & TVD-MC \\
-      \textcolor{cWenoFive}{\rule[2pt]{8pt}{1.2pt}} & WENO5-Z
-      \end{tabular}};
-  \end{scope}
-
-  \begin{scope}[shift={(7.55,0)}]
-    \def\PW{5.6} \def\PH{4.2}
-    \foreach \xv in {-0.3, -0.2, -0.1, 0.0, 0.1, 0.2, 0.3} {
-      \pgfmathsetmacro{\xp}{(\xv+0.36)/0.72*\PW}
-      \draw[black!12, thin] (\xp,0) -- (\xp,\PH);
-      \draw[black, thin] (\xp,0) -- (\xp,-0.08) node[below, font=\tiny] {\xv};
-    }
-    \foreach \uv in {0.0, 0.25, 0.5, 0.75, 1.0} {
-      \pgfmathsetmacro{\yp}{(\uv+0.06)/1.14*\PH}
-      \draw[black!12, thin] (0,\yp) -- (\PW,\yp);
-      \draw[black, thin] (0,\yp) -- (-0.08,\yp) node[left, font=\tiny] {\uv};
-    }
-    \begin{scope}
-      \clip (0,0) rectangle (\PW,\PH);
-      \begin{scope}[xscale={\PW/0.72}, yscale={\PH/1.14}, shift={(0.36,0.06)}]
-        \draw[black, dashed, semithick] plot coordinates {\pOneSliceExact};
-        \draw[cFirst, thick] plot coordinates {\pOneSliceFirst};
-        \draw[cEnoTwo, thick, dashdotted] plot coordinates {\pOneSliceEnoTwo};
-        \draw[cWenoThree, thick, densely dotted] plot coordinates {\pOneSliceWenoThree};
-        \draw[cEnoThree, thick] plot coordinates {\pOneSliceEnoThree};
-        \draw[cTvd, thick, densely dashed] plot coordinates {\pOneSliceTvd};
-        \draw[cWenoFive, thick] plot coordinates {\pOneSliceWenoFive};
-      \end{scope}
-    \end{scope}
-    \draw[black, thin] (0,0) rectangle (\PW,\PH);
-    \node[above, font=\footnotesize] at (0.5*\PW,\PH+0.08) {(b) Anti-diagonal slice $x+y=1$ ($320^2$)};
-    \node[below, font=\scriptsize] at (0.5*\PW,-0.34) {Normal coordinate $\eta = (y-x)/\sqrt{2}$};
-    \node[rotate=90, anchor=south, font=\scriptsize] at (-0.68,0.5*\PH) {$u(\eta,T)$};
-  \end{scope}
-\end{tikzpicture}
-\caption{Problem~1 structured convergence and cross-band profiles: (a)~$L^1$ error vs.\ $h = 1/N$ with reference slopes $h^{1/2}$, $h^{2/3}$, and $h^{5/6}$; (b)~normal slice along $x+y=1$ at $320^2$ (dashed black: exact step).}
-\label{fig:p1_quant}
 \end{figure}
 
 \begin{table}[tbp]
 \centering\footnotesize\setlength{\tabcolsep}{3.6pt}
-\caption{Problem~1 structured convergence under unified RK5 (4 MPI ranks, $\max_n R_M^n \le 1.87\times 10^{-14}$). Transition width $d_{10\text{--}90}$ is measured across $x+y=1$; bounds $[u_{\min}, u_{\max}]$ are reported at $320^2$.}
+\caption{Problem~1 structured results on the two finest grids ($\max_n R_M^n \le 1.87\times 10^{-14}$). Transition width $d_{10\text{--}90}$ is measured along $x+y=1$; bounds $[u_{\min}, u_{\max}]$ are reported at $320^2$; runtimes are informational (4 OpenMPI ranks, Apple M4).}
 \label{tab:p1_struct}
 \begin{tabular}{@{}lrrrrrrcr@{}}
 \toprule
 Scheme & Grid & $L^1$ & $\mathrm{EOC}_1$ & $L^2$ & $\mathrm{EOC}_2$ & $d_{10\text{--}90}$ & $[u_{\min}, u_{\max}]$ & Time [s] \\
 \midrule
-First-order & $40^2$  & $1.477\times 10^{-1}$ & ---  & $2.122\times 10^{-1}$ & ---  & merged ($<0.9$) & & 0.009 \\
-            & $80^2$  & $1.103\times 10^{-1}$ & 0.42 & $1.769\times 10^{-1}$ & 0.26 & 0.1837 & & 0.040 \\
-            & $160^2$ & $8.027\times 10^{-2}$ & 0.46 & $1.503\times 10^{-1}$ & 0.24 & 0.1285 & & 0.313 \\
+First-order & $160^2$ & $8.027\times 10^{-2}$ & 0.46 & $1.503\times 10^{-1}$ & 0.24 & 0.1285 & & 0.313 \\
             & $320^2$ & $5.776\times 10^{-2}$ & 0.47 & $1.281\times 10^{-1}$ & 0.23 & 0.0907 & $[8.6\times 10^{-78}, 1]$ & 4.153 \\
 \midrule
-TVD-MC      & $40^2$  & $3.336\times 10^{-2}$ & ---  & $8.680\times 10^{-2}$ & ---  & 0.0868 & & 0.020 \\
-            & $80^2$  & $2.124\times 10^{-2}$ & 0.65 & $7.148\times 10^{-2}$ & 0.28 & 0.0479 & & 0.121 \\
-            & $160^2$ & $1.340\times 10^{-2}$ & 0.66 & $5.818\times 10^{-2}$ & 0.30 & 0.0278 & & 0.602 \\
+TVD-MC      & $160^2$ & $1.340\times 10^{-2}$ & 0.66 & $5.818\times 10^{-2}$ & 0.30 & 0.0278 & & 0.602 \\
             & $320^2$ & $8.377\times 10^{-3}$ & 0.68 & $4.690\times 10^{-2}$ & 0.31 & 0.0170 & $[0, 1]$ & 4.636 \\
 \midrule
-ENO2        & $40^2$  & $6.107\times 10^{-2}$ & ---  & $1.147\times 10^{-1}$ & ---  & 0.1266 & & 0.011 \\
-            & $80^2$  & $4.122\times 10^{-2}$ & 0.57 & $9.674\times 10^{-2}$ & 0.25 & 0.0797 & & 0.050 \\
-            & $160^2$ & $2.742\times 10^{-2}$ & 0.59 & $8.042\times 10^{-2}$ & 0.27 & 0.0501 & & 0.319 \\
+ENO2        & $160^2$ & $2.742\times 10^{-2}$ & 0.59 & $8.042\times 10^{-2}$ & 0.27 & 0.0501 & & 0.319 \\
             & $320^2$ & $1.803\times 10^{-2}$ & 0.60 & $6.618\times 10^{-2}$ & 0.28 & 0.0312 & $[2.0\times 10^{-133}, 1]$ & 3.554 \\
 \midrule
-ENO3        & $40^2$  & $4.073\times 10^{-2}$ & ---  & $8.971\times 10^{-2}$ & ---  & 0.0952 & & 0.025 \\
-            & $80^2$  & $2.628\times 10^{-2}$ & 0.63 & $7.419\times 10^{-2}$ & 0.27 & 0.0529 & & 0.111 \\
-            & $160^2$ & $1.678\times 10^{-2}$ & 0.65 & $6.079\times 10^{-2}$ & 0.29 & 0.0338 & & 0.776 \\
+ENO3        & $160^2$ & $1.678\times 10^{-2}$ & 0.65 & $6.079\times 10^{-2}$ & 0.29 & 0.0338 & & 0.776 \\
             & $320^2$ & $1.057\times 10^{-2}$ & 0.67 & $4.914\times 10^{-2}$ & 0.31 & 0.0200 & $[1.1\times 10^{-170}, 1]$ & 8.216 \\
 \midrule
-WENO3-Z     & $40^2$  & $4.687\times 10^{-2}$ & ---  & $9.971\times 10^{-2}$ & ---  & 0.1021 & & 0.018 \\
-            & $80^2$  & $2.980\times 10^{-2}$ & 0.65 & $8.102\times 10^{-2}$ & 0.30 & 0.0621 & & 0.112 \\
-            & $160^2$ & $1.846\times 10^{-2}$ & 0.69 & $6.484\times 10^{-2}$ & 0.32 & 0.0367 & & 1.000 \\
+WENO3-Z     & $160^2$ & $1.846\times 10^{-2}$ & 0.69 & $6.484\times 10^{-2}$ & 0.32 & 0.0367 & & 1.000 \\
             & $320^2$ & $1.120\times 10^{-2}$ & 0.72 & $5.130\times 10^{-2}$ & 0.34 & 0.0207 & $[-2.27\times 10^{-3}, 1.0026]$ & 8.215 \\
 \midrule
-WENO5-Z     & $40^2$  & $2.587\times 10^{-2}$ & ---  & $6.524\times 10^{-2}$ & ---  & 0.0799 & & 0.036 \\
-            & $80^2$  & $1.550\times 10^{-2}$ & 0.74 & $5.255\times 10^{-2}$ & 0.31 & 0.0428 & & 0.253 \\
-            & $160^2$ & $9.138\times 10^{-3}$ & 0.76 & $4.162\times 10^{-2}$ & 0.34 & 0.0226 & & 1.902 \\
+WENO5-Z     & $160^2$ & $9.138\times 10^{-3}$ & 0.76 & $4.162\times 10^{-2}$ & 0.34 & 0.0226 & & 1.902 \\
             & $320^2$ & $5.339\times 10^{-3}$ & 0.78 & $3.269\times 10^{-2}$ & 0.35 & 0.0119 & $[-1.48\times 10^{-6}, 1.0000]$ & 18.488 \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-Figures~\ref{fig:p1_fields}--\ref{fig:p1_quant} and Table~\ref{tab:p1_struct} confirm the theoretical scaling. First-order upwind reduces $d_{10\text{--}90}$ by $\sqrt{2}$ per grid doubling ($0.1837 \to 0.1285 \to 0.0907$, $\mathrm{EOC}_1 = 0.47$). On this pure step discontinuity, the compressive MC limiter gives TVD-MC ($L^1 = 8.38\times 10^{-3}$, strictly in $[0,1]$) lower error than ENO2 ($1.80\times 10^{-2}$), ENO3 ($1.06\times 10^{-2}$), and WENO3-Z ($1.12\times 10^{-2}$). WENO5-Z attains the lowest error ($5.34\times 10^{-3}$, $\mathrm{EOC}_1 = 0.78$) and narrowest contact layer ($d_{10\text{--}90} = 0.0119$, $7.6\times$ thinner than first-order) with negligible undershoot ($-1.5\times 10^{-6}$).
+First-order upwind follows the $\mathcal{O}(h^{1/2})$ scaling ($\mathrm{EOC}_1 = 0.47$). On this step contact, compressive TVD-MC stays strictly in $[0,1]$ and beats ENO2--WENO3-Z in $L^1$, while WENO5-Z achieves the smallest error ($\mathrm{EOC}_1 = 0.78$) and a $7.6\times$ thinner transition layer than first order.
 
 \subsection{Unstructured Triangular Results}
 
-On unstructured meshes, Problem~1 is solved on a nested Lloyd-smoothed Delaunay hierarchy built from a $15\times 15$ base mesh across levels $r = 0, 1, 2, 3$ ($450$, $1{,}800$, $7{,}200$, and $28{,}800$ triangles). Choosing $15\times 15$ places the inflow discontinuity endpoints $(0, 0.2)$ and $(0.2, 0)$ exactly on boundary mesh vertices at every refinement level, eliminating boundary-quadrature clipping error.
+We use raw perturbed meshes from a $15\times 15$ base lattice across $r \in \{0,1,2,3\}$ ($450$ to $28{,}800$ triangles, $q_{\min} \ge 0.180$; Figure~\ref{fig:p1_mesh}), placing $(0,0.2)$ and $(0.2,0)$ on boundary vertices at every level. Results are shown in Figure~\ref{fig:p1_unstruct_fields} and Table~\ref{tab:p1_unstruct}.
+
+\begin{figure}[tbp]
+\centering
+\input{figures/p1_tri_mesh.tex}
+\caption{Problem~1 perturbed triangular meshes ($q_{\min} \approx 0.18$): (a)~base mesh ($r=0$, $450$ triangles) with the exact band $|y-x|<0.2$ shaded; (b)~zoom of $[0.2,0.5]\times[0.4,0.7]$ at refinement $r=2$ ($7{,}200$ triangles).}
+\label{fig:p1_mesh}
+\end{figure}
 
 \begin{figure}[tbp]
 \centering
 \begin{tikzpicture}
   \def\W{4.15}
   \foreach \sc/\ttl/\px/\py in {
-    first/{First-order ($L^1=5.73\times 10^{-2}$)}/0/4.95,
-    tvd/{TVD-BJ ($L^1=1.67\times 10^{-2}$)}/4.80/4.95,
-    eno2/{ENO2 ($L^1=1.87\times 10^{-2}$)}/9.60/4.95,
+    first/{First-order ($L^1=6.11\times 10^{-2}$)}/0/4.95,
+    tvd/{TVD-BJ ($L^1=1.88\times 10^{-2}$)}/4.80/4.95,
+    eno2/{ENO2 ($L^1=3.30\times 10^{-2}$)}/9.60/4.95,
     eno3/{ENO3 ($L^1=1.50\times 10^{-2}$)}/0/0,
-    weno3/{WENO3-Z ($L^1=1.48\times 10^{-2}$)}/4.80/0,
-    weno5/{CWENO5-Z ($L^1=1.28\times 10^{-2}$)}/9.60/0%
+    weno3/{WENO3-Z ($L^1=1.49\times 10^{-2}$)}/4.80/0,
+    weno5/{CWENO5-Z ($L^1=1.56\times 10^{-2}$)}/9.60/0%
   } {
     \begin{scope}[shift={(\px,\py)}]
       \node[anchor=south west, inner sep=0pt] at (0,0) {\includegraphics[width=\W cm, height=\W cm]{p1_unstruct_\sc.png}};
@@ -642,7 +442,7 @@ On unstructured meshes, Problem~1 is solved on a nested Lloyd-smoothed Delaunay 
     \end{scope}
   }
   \begin{scope}[shift={(14.20,0.65)}]
-    \node[anchor=south west, inner sep=0pt] at (0,0) {\includegraphics[width=0.30cm, height=7.6cm]{cbar_teal_v.png}};
+    \node[anchor=south west, inner sep=0pt] at (0,0) {\includegraphics[width=0.30cm, height=7.6cm]{cbar_paraview_v.png}};
     \draw[black, thin] (0,0) rectangle (0.30,7.6);
     \foreach \val/\frac in {0.0/0, 0.25/0.25, 0.50/0.5, 0.75/0.75, 1.0/1.0} {
       \draw[black, thin] (0.30,\frac*7.6) -- (0.39,\frac*7.6) node[right, font=\scriptsize] {\val};
@@ -650,115 +450,40 @@ On unstructured meshes, Problem~1 is solved on a nested Lloyd-smoothed Delaunay 
     \node[above, font=\scriptsize] at (0.15,7.7) {$u$};
   \end{scope}
 \end{tikzpicture}
-\caption{Problem~1 unstructured solution at $T=1.0$ on $28{,}800$ nested Delaunay triangles ($r=3$, shared $[0,1]$ scale). Dashed white lines indicate $y = x \pm 0.2$.}
+\caption{Problem~1 unstructured solution at $T=1.0$ on $28{,}800$ raw perturbed triangles ($r=3$, $q_{\min}=0.180$, shared $[0,1]$ scale). Dashed white lines mark $y = x \pm 0.2$.}
 \label{fig:p1_unstruct_fields}
-\end{figure}
-
-\begin{figure}[tbp]
-\centering
-\begin{tikzpicture}[>=Stealth]
-  \begin{scope}[shift={(0,0)}]
-    \def\PW{5.6} \def\PH{4.2}
-    \foreach \yt/\lbl in {0.4500/{$10^{-2}$}, 1.3531/{$2\cdot 10^{-2}$}, 2.5469/{$5\cdot 10^{-2}$}, 3.4500/{$10^{-1}$}} {
-      \draw[black!12, thin] (0,\yt) -- (\PW,\yt);
-      \draw[black, thin] (0,\yt) -- (-0.08,\yt) node[left, font=\tiny] {\lbl};
-    }
-    \foreach \xt/\lbl in {0.6186/{0.012}, 2.1104/{0.024}, 3.6022/{0.048}, 5.0943/{0.095}} {
-      \draw[black!12, thin] (\xt,0) -- (\xt,\PH);
-      \draw[black, thin] (\xt,0) -- (\xt,-0.08) node[below, font=\tiny] {\lbl};
-    }
-    \draw[dotted, black!60, thick] plot coordinates {\pOneUnstructSlopeHalf};
-    \node[font=\tiny, black!70, below] at (2.15,2.80) {$h^{1/2}$};
-    \draw[dotted, black!60, thick] plot coordinates {\pOneUnstructSlopeFiveSix};
-    \node[font=\tiny, black!70, below] at (1.15,0.68) {$h^{5/6}$};
-
-    \draw[cFirst, thick, mark=*, mark size=1.3pt] plot coordinates {\pOneUnstructConvFirst};
-    \draw[cEnoTwo, thick, dashdotted, mark=o, mark size=1.4pt] plot coordinates {\pOneUnstructConvEnoTwo};
-    \draw[cTvd, thick, densely dashed, mark=triangle*, mark size=1.5pt] plot coordinates {\pOneUnstructConvTvd};
-    \draw[cEnoThree, thick, mark=square*, mark size=1.2pt] plot coordinates {\pOneUnstructConvEnoThree};
-    \draw[cWenoThree, thick, densely dotted, mark=diamond, mark size=1.5pt] plot coordinates {\pOneUnstructConvWenoThree};
-    \draw[cWenoFive, thick, mark=diamond*, mark size=1.6pt] plot coordinates {\pOneUnstructConvWenoFive};
-
-    \draw[black, thin] (0,0) rectangle (\PW,\PH);
-    \node[above, font=\footnotesize] at (0.5*\PW,\PH+0.08) {(a) Unstructured $L^1$ error convergence};
-    \node[below, font=\scriptsize] at (0.5*\PW,-0.34) {Max triangle diameter $h_{\mathrm{diam}}$};
-    \node[rotate=90, anchor=south, font=\scriptsize] at (-1.12,0.5*\PH) {$L^1$ error};
-    \node[anchor=south east, fill=white, draw=black!35, thin, inner sep=2.2pt, font=\tiny] at (\PW-0.10,0.08) {%
-      \begin{tabular}{@{}ll@{}}
-      \textcolor{cFirst}{\rule[2pt]{7pt}{1.1pt}} First-order &
-      \textcolor{cEnoTwo}{\rule[2pt]{4pt}{1.0pt}\hspace{1pt}\rule[2pt]{1.5pt}{1.0pt}} ENO2 \\
-      \textcolor{cTvd}{\rule[2pt]{3pt}{1.1pt}\hspace{1pt}\rule[2pt]{3pt}{1.1pt}} TVD-BJ &
-      \textcolor{cWenoThree}{\rule[2pt]{1.5pt}{1.1pt}\hspace{1pt}\rule[2pt]{1.5pt}{1.1pt}\hspace{1pt}\rule[2pt]{1.5pt}{1.1pt}} WENO3-Z \\
-      \textcolor{cEnoThree}{\rule[2pt]{7pt}{1.1pt}} ENO3 &
-      \textcolor{cWenoFive}{\rule[2pt]{7pt}{1.2pt}} CWENO5-Z
-      \end{tabular}};
-  \end{scope}
-
-  \begin{scope}[shift={(7.55,0)}]
-    \def\PW{5.6} \def\PH{4.2}
-    \foreach \xv in {-0.3, -0.2, -0.1, 0.0, 0.1, 0.2, 0.3} {
-      \pgfmathsetmacro{\xp}{(\xv+0.36)/0.72*\PW}
-      \draw[black!12, thin] (\xp,0) -- (\xp,\PH);
-      \draw[black, thin] (\xp,0) -- (\xp,-0.08) node[below, font=\tiny] {\xv};
-    }
-    \foreach \uv in {0.0, 0.25, 0.5, 0.75, 1.0} {
-      \pgfmathsetmacro{\yp}{(\uv+0.06)/1.14*\PH}
-      \draw[black!12, thin] (0,\yp) -- (\PW,\yp);
-      \draw[black, thin] (0,\yp) -- (-0.08,\yp) node[left, font=\tiny] {\uv};
-    }
-    \begin{scope}
-      \clip (0,0) rectangle (\PW,\PH);
-      \begin{scope}[xscale={\PW/0.72}, yscale={\PH/1.14}, shift={(0.36,0.06)}]
-        \draw[black, dashed, semithick] plot coordinates {\pOneSliceExact};
-        \draw[cFirst, thick] plot coordinates {\pOneUnstructSliceFirst};
-        \draw[cEnoTwo, thick, dashdotted] plot coordinates {\pOneUnstructSliceEnoTwo};
-        \draw[cTvd, thick, densely dashed] plot coordinates {\pOneUnstructSliceTvd};
-        \draw[cEnoThree, thick] plot coordinates {\pOneUnstructSliceEnoThree};
-        \draw[cWenoThree, thick, densely dotted] plot coordinates {\pOneUnstructSliceWenoThree};
-        \draw[cWenoFive, thick] plot coordinates {\pOneUnstructSliceWenoFive};
-      \end{scope}
-    \end{scope}
-    \draw[black, thin] (0,0) rectangle (\PW,\PH);
-    \node[above, font=\footnotesize] at (0.5*\PW,\PH+0.08) {(b) Anti-diagonal slice $x+y=1$ ($28{,}800$ tris)};
-    \node[below, font=\scriptsize] at (0.5*\PW,-0.34) {Normal coordinate $\eta = (y-x)/\sqrt{2}$};
-    \node[rotate=90, anchor=south, font=\scriptsize] at (-0.68,0.5*\PH) {$u(\eta,T)$};
-  \end{scope}
-\end{tikzpicture}
-\caption{Problem~1 unstructured convergence and cross-band profiles on nested Delaunay triangles ($450 \to 28{,}800$ cells): (a)~$L^1$ error vs.\ $h_{\mathrm{diam}}$; (b)~normal slice along $x+y=1$ at $r=3$.}
-\label{fig:p1_unstruct_quant}
 \end{figure}
 
 \begin{table}[tbp]
 \centering\footnotesize\setlength{\tabcolsep}{3.3pt}
-\caption{Problem~1 unstructured convergence under unified RK5 on nested Delaunay meshes (4 MPI ranks, $\max_n R_M^n \le 1.80\times 10^{-15}$). Bounds $[u_{\min}, u_{\max}]$ are reported at $r=3$ ($28{,}800$ triangles).}
+\caption{Problem~1 unstructured results on the two finest raw perturbed meshes ($\max_n R_M^n \le 2.20\times 10^{-15}$). Bounds $[u_{\min}, u_{\max}]$ are reported at $r=3$ ($28{,}800$ triangles); runtimes are informational (4 OpenMPI ranks, Apple M4).}
 \label{tab:p1_unstruct}
 \begin{tabular}{@{}lrrrrrrcr@{}}
 \toprule
 Scheme & Cells & $L^1$ & $\mathrm{EOC}_1$ & $L^2$ & $\mathrm{EOC}_2$ & $d_{10\text{--}90}$ & $[u_{\min}, u_{\max}]$ & Time [s] \\
 \midrule
-First-order & $7{,}200$  & $7.834\times 10^{-2}$ & 0.43 & $1.443\times 10^{-1}$ & 0.21 & 0.1273 & & 0.209 \\
-            & $28{,}800$ & $5.726\times 10^{-2}$ & 0.45 & $1.249\times 10^{-1}$ & 0.21 & 0.0926 & $[0, 1]$ & 3.184 \\
+First-order & $7{,}200$  & $8.576\times 10^{-2}$ & 0.37 & $1.509\times 10^{-1}$ & 0.19 & 0.1484 & & 0.418 \\
+            & $28{,}800$ & $6.106\times 10^{-2}$ & 0.49 & $1.282\times 10^{-1}$ & 0.24 & 0.1007 & $[0, 1]$ & 3.980 \\
 \midrule
-TVD-BJ      & $7{,}200$  & $2.692\times 10^{-2}$ & 0.66 & $7.771\times 10^{-2}$ & 0.28 & 0.0513 & & 1.540 \\
-            & $28{,}800$ & $1.665\times 10^{-2}$ & 0.69 & $6.290\times 10^{-2}$ & 0.30 & 0.0314 & $[-2.0\times 10^{-14}, 1]$ & 14.598 \\
+TVD-BJ      & $7{,}200$  & $3.081\times 10^{-2}$ & 0.62 & $8.240\times 10^{-2}$ & 0.25 & 0.0565 & & 3.579 \\
+            & $28{,}800$ & $1.882\times 10^{-2}$ & 0.71 & $6.592\times 10^{-2}$ & 0.32 & 0.0338 & $[-6.9\times 10^{-15}, 1]$ & 40.197 \\
 \midrule
-ENO2        & $7{,}200$  & $2.983\times 10^{-2}$ & 0.68 & $7.977\times 10^{-2}$ & 0.29 & 0.0557 & & 1.910 \\
-            & $28{,}800$ & $1.866\times 10^{-2}$ & 0.68 & $6.519\times 10^{-2}$ & 0.29 & 0.0344 & $[-2.2\times 10^{-187}, 1]$ & 19.556 \\
+ENO2        & $7{,}200$  & $4.632\times 10^{-2}$ & 0.45 & $9.959\times 10^{-2}$ & 0.19 & 0.0798 & & 3.508 \\
+            & $28{,}800$ & $3.302\times 10^{-2}$ & 0.49 & $8.793\times 10^{-2}$ & 0.18 & 0.0543 & $[-4.4\times 10^{-5}, 1.0028]$ & 53.258 \\
 \midrule
-ENO3        & $7{,}200$  & $2.440\times 10^{-2}$ & 0.66 & $7.184\times 10^{-2}$ & 0.27 & 0.0459 & & 8.402 \\
-            & $28{,}800$ & $1.495\times 10^{-2}$ & 0.71 & $5.827\times 10^{-2}$ & 0.30 & 0.0275 & $[-3.6\times 10^{-4}, 1]$ & 71.463 \\
+ENO3        & $7{,}200$  & $2.410\times 10^{-2}$ & 0.75 & $7.034\times 10^{-2}$ & 0.32 & 0.0462 & & 21.610 \\
+            & $28{,}800$ & $1.501\times 10^{-2}$ & 0.68 & $5.727\times 10^{-2}$ & 0.30 & 0.0280 & $[-1.0\times 10^{-2}, 1.0035]$ & 213.386 \\
 \midrule
-WENO3-Z     & $7{,}200$  & $2.406\times 10^{-2}$ & 0.66 & $7.100\times 10^{-2}$ & 0.28 & 0.0450 & & 8.367 \\
-            & $28{,}800$ & $1.482\times 10^{-2}$ & 0.70 & $5.764\times 10^{-2}$ & 0.30 & 0.0269 & $[-9.2\times 10^{-5}, 1.00004]$ & 68.554 \\
+WENO3-Z     & $7{,}200$  & $2.406\times 10^{-2}$ & 0.67 & $6.994\times 10^{-2}$ & 0.27 & 0.0463 & & 24.465 \\
+            & $28{,}800$ & $1.491\times 10^{-2}$ & 0.69 & $5.691\times 10^{-2}$ & 0.30 & 0.0276 & $[-5.2\times 10^{-2}, 1.00004]$ & 242.533 \\
 \midrule
-CWENO5-Z    & $1{,}800$  & $3.545\times 10^{-2}$ & 0.63 & $7.865\times 10^{-2}$ & 0.33 & 0.0730 & & 1.713 \\
-            & $7{,}200$  & $2.162\times 10^{-2}$ & 0.71 & $6.311\times 10^{-2}$ & 0.32 & 0.0416 & & 14.340 \\
-            & $28{,}800$ & $1.282\times 10^{-2}$ & 0.75 & $4.965\times 10^{-2}$ & 0.35 & 0.0233 & $[-1.4\times 10^{-6}, 1]$ & 121.095 \\
+CWENO5-Z    & $7{,}200$  & $2.368\times 10^{-2}$ & 0.66 & $6.477\times 10^{-2}$ & 0.31 & 0.0438 & & 55.006 \\
+            & $28{,}800$ & $1.557\times 10^{-2}$ & 0.60 & $5.539\times 10^{-2}$ & 0.23 & 0.0274 & $[-2.2\times 10^{-4}, 1.0050]$ & 495.593 \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-Comparing Tables~\ref{tab:p1_struct} and~\ref{tab:p1_unstruct} at matched cell count ($160^2 = 25{,}600$ squares vs.\ $28{,}800$ triangles) reveals a striking mesh-alignment contrast. For first-order upwind, isotropic Delaunay triangles cut $L^1$ error from $8.03\times 10^{-2}$ ($d_{10\text{--}90} = 0.1285$) to $5.73\times 10^{-2}$ ($d_{10\text{--}90} = 0.0926$)---matching the $320^2$ ($102{,}400$-cell) Cartesian grid using $3.6\times$ fewer control volumes, because triangles avoid the worst-case $45^\circ$ cross-wind alignment of Cartesian faces. Among higher-order unstructured schemes, error decreases monotonically with polynomial degree: ENO2 ($1.87\times 10^{-2}$) $>$ TVD-BJ ($1.67\times 10^{-2}$) $>$ ENO3 ($1.50\times 10^{-2}$) $>$ WENO3-Z ($1.48\times 10^{-2}$) $>$ CWENO5-Z ($1.28\times 10^{-2}$, $\mathrm{EOC}_1 = 0.75$), with CWENO5-Z simultaneously reducing undershoot by two orders of magnitude relative to ENO3 ($-1.4\times 10^{-6}$ vs.\ $-3.6\times 10^{-4}$).
+All six schemes remain stable on the irregular meshes ($\mathrm{AR}_{\max} = 12.8$). At matched cell count ($160^2$ squares vs.\ $28{,}800$ triangles), unstructured first-order upwind beats Cartesian squares because random edge orientations avoid $45^\circ$ grid alignment. Among higher-order schemes, ENO2 degrades on skewed triangles ($\mathrm{EOC}_1 = 0.49$), while TVD-BJ stays bounded and $\mathbb{P}_2$/$\mathbb{P}_4$ reconstructions thin the contact by $3.6\times$ over first order; CWENO5-Z gives the smallest $L^2$ error, narrowest front, and much smaller undershoot than ENO3/WENO3-Z, while WENO3-Z edges it slightly in $L^1$.
 
 \FloatBarrier
 
@@ -767,17 +492,24 @@ Comparing Tables~\ref{tab:p1_struct} and~\ref{tab:p1_unstruct} at matched cell c
 \label{sec:p2}
 %======================================================================
 
-On $\Omega = (0,4)\times(0,1)$ up to $T = 2.0$ ($\mathrm{CFL} = 0.45$), we solve
+\subsection*{Problem Setup}
+
+On the channel $\Omega = (0,4)\times(0,1)$ and $t \in [0, 2]$, we solve pure horizontal transport with $\mathbf{a} = (1,0)^T$:
 \begin{equation}
-\label{eq:p2_tube}
-\frac{\partial u}{\partial t} + \frac{\partial u}{\partial x} = 0, \qquad
-u_0(x,y) = \mathbf{1}_{S_0}(x,y), \quad S_0 = [0.5, 1.0]\times[0.25, 0.75],
+\label{eq:p2}
+\begin{cases}
+\partial_t u + \partial_x u = 0 & \text{in } \Omega \times (0,2), \\
+u(x,y,0) = \mathbf{1}_{S_0}(x,y), \quad S_0 = [0.5, 1.0]\times[0.25, 0.75] & \text{in } \Omega, \\
+u = 0 & \text{on } x=0,\; y=0,\; y=1,
+\end{cases}
 \end{equation}
-with Dirichlet zero inflow on $x=0$, $y=0$, $y=1$ and zero-gradient outflow on $x=4$. The exact solution translates rigidly to $S(T) = [2.5, 3.0]\times[0.25, 0.75]$ with total mass $0.25$ and standard deviations $\sigma_x = \sigma_y = 0.5/\sqrt{12} \approx 0.14434$. We quantify both streamwise spill (mass inside $y \in [0.25,0.75]$ outside $x \in [2.5,3.0]$) and cross-stream leakage (mass escaping outside the horizontal strip $y \in [0.25, 0.75]$).
+with zero-gradient outflow on $x=4$, $\mathrm{CFL} = 0.45$, and exact polygon clipping for $\bar{u}_c(0)$. The exact solution translates rigidly to $S(T) = [2.5, 3.0]\times[0.25, 0.75]$ with total mass $0.25$ and spatial standard deviations $\sigma_x = \sigma_y = 0.5/\sqrt{12} \approx 0.1443$. TVD uses the MC limiter (structured) and Barth--Jespersen (unstructured).
 
-\subsection{Structured Cartesian Control}
+We measure both \emph{streamwise spill} (mass in $y \in [0.25, 0.75]$ outside $x \in [2.5, 3.0]$) and \emph{cross-stream leakage} (mass outside $y \in [0.25, 0.75]$). On Cartesian grids, $a_y = 0$ and the edges $y = 0.25, 0.75$ align with horizontal cell faces, yielding an exact zero-leakage control that isolates streamwise contact convergence $\mathcal{O}(h^{p/(p+1)})$. On irregular triangles, oblique edges induce cross-stream leakage and directly test resistance to mesh skewness.
 
-On Cartesian grids with square cells ($n_x = 4 n_y$, $n_y \in \{16, 32, 64, 128\}$, giving $1{,}024$ to $65{,}536$ cells), the shear edges $y = 0.25$ and $y = 0.75$ coincide exactly with horizontal cell faces and the transverse velocity vanishes identically ($a_y = 0$). This provides an exact zero-cross-leakage control isolating pure streamwise contact-discontinuity dissipation.
+\subsection{Structured Cartesian Results}
+
+We compute on square-cell grids ($n_x = 4 n_y$, $n_y \in \{16, 32, 64, 128\}$; Figure~\ref{fig:p2_struct_fields}, Table~\ref{tab:p2_struct}).
 
 \begin{figure}[tbp]
 \centering
@@ -807,7 +539,7 @@ On Cartesian grids with square cells ($n_x = 4 n_y$, $n_y \in \{16, 32, 64, 128\
     \end{scope}
   }
   \begin{scope}[shift={(14.20,0.32)}]
-    \node[anchor=south west, inner sep=0pt] at (0,0) {\includegraphics[width=0.30cm, height=4.2cm]{cbar_teal_v.png}};
+    \node[anchor=south west, inner sep=0pt] at (0,0) {\includegraphics[width=0.30cm, height=4.2cm]{cbar_paraview_v.png}};
     \draw[black, thin] (0,0) rectangle (0.30,4.2);
     \foreach \val/\frac in {0.0/0.0, 0.5/0.5, 1.0/1.0} {
       \draw[black, thin] (0.30,\frac*4.2) -- (0.39,\frac*4.2) node[right, font=\scriptsize] {\val};
@@ -815,87 +547,13 @@ On Cartesian grids with square cells ($n_x = 4 n_y$, $n_y \in \{16, 32, 64, 128\
     \node[above, font=\scriptsize] at (0.15,4.28) {$u$};
   \end{scope}
 \end{tikzpicture}
-\caption{Problem~2 structured Cartesian tube transport at $T=2.0$ ($512\times 128$ cells, window $[1.85,3.65]\times[0,1]$). Lateral edges remain razor-sharp with zero cross-stream leakage.}
+\caption{Problem~2 structured solution at $T=2.0$ ($512\times 128$ cells, window $[1.85,3.65]\times[0,1]$, shared $[0,1]$ scale). Dashed box marks $S(T)$.}
 \label{fig:p2_struct_fields}
-\end{figure}
-
-\begin{figure}[tbp]
-\centering
-\begin{tikzpicture}[>=Stealth]
-  \begin{scope}[shift={(0,0)}]
-    \def\PW{5.55} \def\PH{3.85}
-    \foreach \yt/\lbl in {0.2484/{0.01}, 0.9961/{0.02}, 1.9845/{0.05}, 2.7323/{0.10}, 3.7207/{0.25}} {
-      \draw[black!12, thin] (0,\yt) -- (\PW,\yt);
-      \draw[black, thin] (0,\yt) -- (-0.08,\yt) node[left, font=\tiny] {\lbl};
-    }
-    \foreach \xt/\lbl in {0.5589/{$1/128$}, 2.0506/{$1/64$}, 3.5423/{$1/32$}, 5.0340/{$1/16$}} {
-      \draw[black!12, thin] (\xt,0) -- (\xt,\PH);
-      \draw[black, thin] (\xt,0) -- (\xt,-0.08) node[below, font=\tiny] {\lbl};
-    }
-    \draw[dotted, black!60, thick] plot coordinates {\pTwoStructTubeSlopeHalf};
-    \node[font=\tiny, black!70, below] at (1.50,2.30) {$h^{1/2}$};
-    \draw[dotted, black!60, thick] plot coordinates {\pTwoStructTubeSlopeFiveSix};
-    \node[font=\tiny, black!70, below] at (1.15,0.44) {$h^{5/6}$};
-
-    \draw[cFirst, thick, mark=*, mark size=1.3pt] plot coordinates {\pTwoStructTubeConvFirst};
-    \draw[cEnoTwo, thick, dashdotted, mark=o, mark size=1.4pt] plot coordinates {\pTwoStructTubeConvEnoTwo};
-    \draw[cWenoThree, thick, densely dotted, mark=diamond, mark size=1.5pt] plot coordinates {\pTwoStructTubeConvWenoThree};
-    \draw[cEnoThree, thick, mark=square*, mark size=1.2pt] plot coordinates {\pTwoStructTubeConvEnoThree};
-    \draw[cTvd, thick, densely dashed, mark=triangle*, mark size=1.5pt] plot coordinates {\pTwoStructTubeConvTvd};
-    \draw[cWenoFive, thick, mark=diamond*, mark size=1.6pt] plot coordinates {\pTwoStructTubeConvWenoFive};
-
-    \draw[black, thin] (0,0) rectangle (\PW,\PH);
-    \node[above, font=\footnotesize] at (0.5*\PW,\PH+0.06) {(a) Structured $L^1$ error convergence};
-    \node[below, font=\scriptsize] at (0.5*\PW,-0.34) {Mesh spacing $h = 1/n_y$};
-    \node[rotate=90, anchor=south, font=\scriptsize] at (-0.75,0.5*\PH) {$L^1$ error};
-    \node[anchor=south east, fill=white, draw=black!35, thin, inner sep=2.0pt, font=\tiny] at (\PW-0.08,0.08) {%
-      \begin{tabular}{@{}ll@{}}
-      \textcolor{cFirst}{\rule[2pt]{7pt}{1.1pt}} First-order &
-      \textcolor{cEnoTwo}{\rule[2pt]{4pt}{1.0pt}\hspace{1pt}\rule[2pt]{1.5pt}{1.0pt}} ENO2 \\
-      \textcolor{cTvd}{\rule[2pt]{3pt}{1.1pt}\hspace{1pt}\rule[2pt]{3pt}{1.1pt}} TVD-MC &
-      \textcolor{cWenoThree}{\rule[2pt]{1.5pt}{1.1pt}\hspace{1pt}\rule[2pt]{1.5pt}{1.1pt}\hspace{1pt}\rule[2pt]{1.5pt}{1.1pt}} WENO3-Z \\
-      \textcolor{cEnoThree}{\rule[2pt]{7pt}{1.1pt}} ENO3 &
-      \textcolor{cWenoFive}{\rule[2pt]{7pt}{1.2pt}} WENO5-Z
-      \end{tabular}};
-  \end{scope}
-
-  \begin{scope}[shift={(7.45,0)}]
-    \def\PW{5.55} \def\PH{3.85}
-    \foreach \xv in {2.0, 2.25, 2.5, 2.75, 3.0, 3.25, 3.5} {
-      \pgfmathsetmacro{\xp}{(\xv-1.85)/1.80*\PW}
-      \draw[black!12, thin] (\xp,0) -- (\xp,\PH);
-      \draw[black, thin] (\xp,0) -- (\xp,-0.08) node[below, font=\tiny] {\xv};
-    }
-    \foreach \uv in {0.0, 0.5, 1.0} {
-      \pgfmathsetmacro{\yp}{(\uv+0.05)/1.12*\PH}
-      \draw[black!12, thin] (0,\yp) -- (\PW,\yp);
-      \draw[black, thin] (0,\yp) -- (-0.08,\yp) node[left, font=\tiny] {\uv};
-    }
-    \begin{scope}
-      \clip (0,0) rectangle (\PW,\PH);
-      \begin{scope}[xscale={\PW/1.80}, yscale={\PH/1.12}, shift={(-1.85,0.05)}]
-        \draw[black, dashed, semithick] (1.85,0) -- (2.5,0) -- (2.5,1) -- (3.0,1) -- (3.0,0) -- (3.65,0);
-        \draw[cFirst, thick] plot coordinates {\pTwoStructTubeSliceFirst};
-        \draw[cEnoTwo, thick, dashdotted] plot coordinates {\pTwoStructTubeSliceEnoTwo};
-        \draw[cWenoThree, thick, densely dotted] plot coordinates {\pTwoStructTubeSliceWenoThree};
-        \draw[cEnoThree, thick] plot coordinates {\pTwoStructTubeSliceEnoThree};
-        \draw[cTvd, thick, densely dashed] plot coordinates {\pTwoStructTubeSliceTvd};
-        \draw[cWenoFive, thick] plot coordinates {\pTwoStructTubeSliceWenoFive};
-      \end{scope}
-    \end{scope}
-    \draw[black, thin] (0,0) rectangle (\PW,\PH);
-    \node[above, font=\footnotesize] at (0.5*\PW,\PH+0.06) {(b) Streamwise slice at $y = 0.5$ ($512\times 128$)};
-    \node[below, font=\scriptsize] at (0.5*\PW,-0.34) {Streamwise coordinate $x$};
-    \node[rotate=90, anchor=south, font=\scriptsize] at (-0.60,0.5*\PH) {$u(x,0.5,2)$};
-  \end{scope}
-\end{tikzpicture}
-\caption{Problem~2 structured tube convergence and streamwise slice: (a)~$L^1$ error vs.\ $h = 1/n_y$; (b)~streamwise profile across $[2.5,3.0]$ at $y = 0.5$ ($512\times 128$).}
-\label{fig:p2_struct_quant}
 \end{figure}
 
 \begin{table}[tbp]
 \centering\scriptsize\setlength{\tabcolsep}{2.3pt}
-\caption{Problem~2 structured tube transport at $256\times 64$ ($16{,}384$ cells, matched to unstructured $r=3$) and $512\times 128$ ($65{,}536$ cells; leakage, moments, extrema, and runtime at $512\times 128$, 4 MPI ranks, $\max_n R_M^n \le 7.35\times 10^{-15}$).}
+\caption{Problem~2 structured results on the two finest grids ($\max_n R_M^n \le 7.35\times 10^{-15}$). Leakage, moments, bounds, and informational runtimes (4 OpenMPI ranks, Apple M4) are at $512\times 128$.}
 \label{tab:p2_struct}
 \begin{tabular}{@{}lrrrrrccr@{}}
 \toprule
@@ -911,23 +569,30 @@ WENO5-Z     & $2.201\times 10^{-2}$ & $1.231\times 10^{-2}$ & 0.84 & $-1.3{\time
 \end{tabular}
 \end{table}
 
-Figures~\ref{fig:p2_struct_fields}--\ref{fig:p2_struct_quant} and Table~\ref{tab:p2_struct} match the asymptotic contact-discontinuity rates $p/(p+1) \in \{0.50, 0.67, 0.75, 0.83\}$ almost exactly ($\mathrm{EOC}_1 = 0.50$ for first-order, $0.65$--$0.69$ for ENO2/TVD-MC, $0.73$--$0.76$ for ENO3/WENO3-Z, and $0.84$ for WENO5-Z). Cross-stream leakage vanishes identically for all 1-point and 2-point schemes (with only $O(10^{-23})$ roundoff from the 3-point transverse WENO5-Z pass), and $\sigma_y = 0.14432$ matches the exact value $0.14434$.
+All six schemes match the theoretical contact scaling $p/(p+1) \in \{0.50, 0.67, 0.75, 0.83\}$ almost exactly with zero cross-stream leakage ($\sigma_y = 0.1443$). WENO5-Z reduces both $L^1$ error and streamwise spill by $8.1\times$ relative to first order.
 
-\subsection{Unstructured Triangular Results (Nested vs.\ Irregular Meshes)}
+\subsection{Unstructured Triangular Results}
 
-To assess sensitivity to oblique edges and mesh skewness, we solve~\eqref{eq:p2_tube} on both Lloyd-smoothed nested meshes ($q_{\min} = 0.8154$) and unsmoothed irregular Delaunay meshes ($q_{\min} = 0.5656$) refined from a $22\times 6$ base mesh across $r = 0, 1, 2, 3$ ($264$ to $16{,}896$ triangles), using Barth--Jespersen limiting for TVD.
+We use raw perturbed triangulations built from a $22\times 6$ base lattice across $r \in \{0,1,2,3\}$ ($264$ to $16{,}896$ triangles, $q_{\min} \ge 0.180$, $\mathrm{AR}_{\max} = 12.8$; Figure~\ref{fig:p2_mesh}). End states and metrics at $r=3$ are shown in Figure~\ref{fig:p2_unstruct_fields} and Table~\ref{tab:p2_unstruct}.
+
+\begin{figure}[tbp]
+\centering
+\input{figures/p2_tri_mesh.tex}
+\caption{Problem~2 base raw perturbed triangular mesh ($r=0$, $264$ triangles, $q_{\min}=0.183$) showing the initial patch $S_0$ and exact target $S(T)$.}
+\label{fig:p2_mesh}
+\end{figure}
 
 \begin{figure}[tbp]
 \centering
 \begin{tikzpicture}
   \def\TW{4.20} \def\TH{2.08}
   \foreach \sc/\ttl/\px/\py in {
-    first/{First-order ($L^1=0.159$)}/0/2.75,
-    tvd/{TVD-BJ ($L^1=0.0462$)}/4.80/2.75,
-    eno2/{ENO2 ($L^1=0.0617$)}/9.60/2.75,
-    eno3/{ENO3 ($L^1=0.0420$)}/0/0,
-    weno3/{WENO3-Z ($L^1=0.0415$)}/4.80/0,
-    weno5/{CWENO5-Z ($L^1=0.0348$)}/9.60/0%
+    first/{First-order ($L^1=1.81\times 10^{-1}$)}/0/2.75,
+    tvd/{TVD-BJ ($L^1=5.39\times 10^{-2}$)}/4.80/2.75,
+    eno2/{ENO2 ($L^1=7.30\times 10^{-2}$)}/9.60/2.75,
+    eno3/{ENO3 ($L^1=4.60\times 10^{-2}$)}/0/0,
+    weno3/{WENO3-Z ($L^1=4.53\times 10^{-2}$)}/4.80/0,
+    weno5/{CWENO5-Z ($L^1=3.92\times 10^{-2}$)}/9.60/0%
   } {
     \begin{scope}[shift={(\px,\py)}]
       \node[anchor=south west, inner sep=0pt] at (0,0) {\includegraphics[width=\TW cm, height=\TH cm]{p4_tube_\sc.png}};
@@ -945,7 +610,7 @@ To assess sensitivity to oblique edges and mesh skewness, we solve~\eqref{eq:p2_
     \end{scope}
   }
   \begin{scope}[shift={(14.20,0.32)}]
-    \node[anchor=south west, inner sep=0pt] at (0,0) {\includegraphics[width=0.30cm, height=4.2cm]{cbar_teal_v.png}};
+    \node[anchor=south west, inner sep=0pt] at (0,0) {\includegraphics[width=0.30cm, height=4.2cm]{cbar_paraview_v.png}};
     \draw[black, thin] (0,0) rectangle (0.30,4.2);
     \foreach \val/\frac in {0.0/0.0, 0.5/0.5, 1.0/1.0} {
       \draw[black, thin] (0.30,\frac*4.2) -- (0.39,\frac*4.2) node[right, font=\scriptsize] {\val};
@@ -953,114 +618,29 @@ To assess sensitivity to oblique edges and mesh skewness, we solve~\eqref{eq:p2_
     \node[above, font=\scriptsize] at (0.15,4.28) {$u$};
   \end{scope}
 \end{tikzpicture}
-\caption{Problem~2 unstructured tube transport at $T=2.0$ on unsmoothed irregular Delaunay triangles ($16{,}896$ cells, $q_{\min}=0.566$, window $[1.85,3.65]\times[0,1]$). Compare lateral edge smearing against Figure~\ref{fig:p2_struct_fields}.}
+\caption{Problem~2 unstructured solution at $T=2.0$ on $16{,}896$ raw perturbed triangles ($r=3$, $q_{\min}=0.180$, window $[1.85,3.65]\times[0,1]$).}
 \label{fig:p2_unstruct_fields}
 \end{figure}
 
-\begin{figure}[tbp]
-\centering
-\begin{tikzpicture}[>=Stealth]
-  \begin{scope}[shift={(0,0)}]
-    \def\PW{5.55} \def\PH{3.85}
-    \foreach \yt/\lbl in {0.3142/{0.025}, 1.2800/{0.05}, 2.2458/{0.10}, 3.2116/{0.20}, 3.7766/{0.30}} {
-      \draw[black!12, thin] (0,\yt) -- (\PW,\yt);
-      \draw[black, thin] (0,\yt) -- (-0.08,\yt) node[left, font=\tiny] {\lbl};
-    }
-    \foreach \xt/\lbl in {0.3822/{0.03}, 1.8739/{0.06}, 3.3656/{0.12}, 4.9451/{0.25}} {
-      \draw[black!12, thin] (\xt,0) -- (\xt,\PH);
-      \draw[black, thin] (\xt,0) -- (\xt,-0.08) node[below, font=\tiny] {\lbl};
-    }
-    \begin{scope}
-      \clip (0,0) rectangle (\PW,\PH);
-      \draw[dotted, black!60, thick] plot coordinates {\pFourTubeSlopeHalf};
-      \draw[dotted, black!60, thick] plot coordinates {\pFourTubeSlopeFiveSix};
-    \end{scope}
-    \node[font=\tiny, black!70, below right] at (1.55,2.78) {$h^{1/2}$};
-    \node[font=\tiny, black!70] at (1.08,0.42) {$h^{5/6}$};
-
-    \draw[cFirst, thick, mark=*, mark size=1.3pt] plot coordinates {\pFourTubeConvFirstIrr};
-    \draw[cEnoTwo, thick, dashdotted, mark=o, mark size=1.4pt] plot coordinates {\pFourTubeConvEnoTwoIrr};
-    \draw[cTvd, thick, densely dashed, mark=triangle*, mark size=1.5pt] plot coordinates {\pFourTubeConvTvdIrr};
-    \draw[cEnoThree, thick, mark=square*, mark size=1.2pt] plot coordinates {\pFourTubeConvEnoThreeIrr};
-    \draw[cWenoThree, thick, densely dotted, mark=diamond, mark size=1.5pt] plot coordinates {\pFourTubeConvWenoThreeIrr};
-    \draw[cWenoFive, thick, mark=diamond*, mark size=1.6pt] plot coordinates {\pFourTubeConvWenoFiveIrr};
-
-    \draw[black, thin] (0,0) rectangle (\PW,\PH);
-    \node[above, font=\footnotesize] at (0.5*\PW,\PH+0.06) {(a) Irregular-mesh $L^1$ convergence};
-    \node[below, font=\scriptsize] at (0.5*\PW,-0.34) {Max triangle diameter $h_{\mathrm{diam}}$};
-    \node[rotate=90, anchor=south, font=\scriptsize] at (-0.75,0.5*\PH) {$L^1$ error};
-    \node[anchor=south east, fill=white, draw=black!35, thin, inner sep=1.5pt, font=\tiny] at (\PW-0.07,0.06) {%
-      \setlength{\tabcolsep}{2.4pt}\renewcommand{\arraystretch}{0.88}%
-      \begin{tabular}{@{}ll@{}}
-      \textcolor{cFirst}{\rule[2pt]{6pt}{1.1pt}} First-order &
-      \textcolor{cEnoTwo}{\rule[2pt]{3.5pt}{1.0pt}\hspace{1pt}\rule[2pt]{1.3pt}{1.0pt}} ENO2 \\
-      \textcolor{cTvd}{\rule[2pt]{2.6pt}{1.1pt}\hspace{1pt}\rule[2pt]{2.6pt}{1.1pt}} TVD-BJ &
-      \textcolor{cWenoThree}{\rule[2pt]{1.3pt}{1.1pt}\hspace{1pt}\rule[2pt]{1.3pt}{1.1pt}\hspace{1pt}\rule[2pt]{1.3pt}{1.1pt}} WENO3-Z \\
-      \textcolor{cEnoThree}{\rule[2pt]{6pt}{1.1pt}} ENO3 &
-      \textcolor{cWenoFive}{\rule[2pt]{6pt}{1.2pt}} CWENO5-Z
-      \end{tabular}};
-  \end{scope}
-
-  \begin{scope}[shift={(7.45,0)}]
-    \def\PW{5.55} \def\PH{3.85}
-    \foreach \xv in {2.0, 2.25, 2.5, 2.75, 3.0, 3.25, 3.5} {
-      \pgfmathsetmacro{\xp}{(\xv-1.85)/1.80*\PW}
-      \draw[black!12, thin] (\xp,0) -- (\xp,\PH);
-      \draw[black, thin] (\xp,0) -- (\xp,-0.08) node[below, font=\tiny] {\xv};
-    }
-    \foreach \uv in {0.0, 0.5, 1.0} {
-      \pgfmathsetmacro{\yp}{(\uv+0.05)/1.12*\PH}
-      \draw[black!12, thin] (0,\yp) -- (\PW,\yp);
-      \draw[black, thin] (0,\yp) -- (-0.08,\yp) node[left, font=\tiny] {\uv};
-    }
-    \begin{scope}
-      \clip (0,0) rectangle (\PW,\PH);
-      \begin{scope}[xscale={\PW/1.80}, yscale={\PH/1.12}, shift={(-1.85,0.05)}]
-        \draw[black, dashed, semithick] (1.85,0) -- (2.5,0) -- (2.5,1) -- (3.0,1) -- (3.0,0) -- (3.65,0);
-        \draw[cFirst, thick] plot coordinates {\pFourTubeSliceFirst};
-        \draw[cEnoTwo, thick, dashdotted] plot coordinates {\pFourTubeSliceEnoTwo};
-        \draw[cTvd, thick, densely dashed] plot coordinates {\pFourTubeSliceTvd};
-        \draw[cEnoThree, thick] plot coordinates {\pFourTubeSliceEnoThree};
-        \draw[cWenoThree, thick, densely dotted] plot coordinates {\pFourTubeSliceWenoThree};
-        \draw[cWenoFive, thick] plot coordinates {\pFourTubeSliceWenoFive};
-      \end{scope}
-    \end{scope}
-    \draw[black, thin] (0,0) rectangle (\PW,\PH);
-    \node[above, font=\footnotesize] at (0.5*\PW,\PH+0.06) {(b) Streamwise slice at $y = 0.5$ (irregular, $r=3$)};
-    \node[below, font=\scriptsize] at (0.5*\PW,-0.34) {Streamwise coordinate $x$};
-    \node[rotate=90, anchor=south, font=\scriptsize] at (-0.60,0.5*\PH) {$u(x,0.5,2)$};
-  \end{scope}
-\end{tikzpicture}
-\caption{Problem~2 unstructured tube results on irregular Delaunay triangles: (a)~$L^1$ convergence; (b)~streamwise profile across $[2.5,3.0]$ at $y=0.5$ ($16{,}896$ triangles).}
-\label{fig:p2_unstruct_quant}
-\end{figure}
-
 \begin{table}[tbp]
-\centering\scriptsize\setlength{\tabcolsep}{2.8pt}
-\caption{Problem~2 unstructured tube transport at $r = 3$ ($16{,}896$ triangles, unified RK5, 4 MPI ranks, $\max_n R_M^n \le 2.39\times 10^{-15}$).}
+\centering\scriptsize\setlength{\tabcolsep}{2.3pt}
+\caption{Problem~2 unstructured results on the two finest raw perturbed meshes ($\max_n R_M^n \le 2.05\times 10^{-15}$). Leakage, moments, bounds, and informational runtimes (4 OpenMPI ranks, Apple M4) are at $16{,}896$ triangles.}
 \label{tab:p2_unstruct}
-\begin{tabular}{@{}llrrrrccr@{}}
+\begin{tabular}{@{}lrrrrrccr@{}}
 \toprule
-Mesh & Scheme & $L^1$ & $\mathrm{EOC}_1$ & Cross leak & Stream spill & $(\sigma_x,\sigma_y)$ & $[u_{\min}, u_{\max}]$ & Time [s] \\
+Scheme & $L^1(4{,}224)$ & $L^1(16{,}896)$ & $\mathrm{EOC}_1$ & Cross & Stream & $(\sigma_x,\sigma_y)$ & $[u_{\min}, u_{\max}]$ & Time [s] \\
 \midrule
-Nested    & First-order & $1.216\times 10^{-1}$ & 0.44 & $4.902\times 10^{-3}$ & $5.901\times 10^{-2}$ & $(0.2088,0.1450)$ & $[0, 0.9029]$ & 0.576 \\
-          & TVD-BJ      & $3.382\times 10^{-2}$ & 0.69 & $3.708\times 10^{-3}$ & $1.632\times 10^{-2}$ & $(0.1506,0.1446)$ & $[-5.7\times 10^{-14}, 1]$ & 2.021 \\
-          & ENO2        & $3.742\times 10^{-2}$ & 0.64 & $4.801\times 10^{-3}$ & $1.710\times 10^{-2}$ & $(0.1512,0.1450)$ & $[0, 0.99999]$ & 2.109 \\
-          & ENO3        & $3.115\times 10^{-2}$ & 0.68 & $3.661\times 10^{-3}$ & $1.505\times 10^{-2}$ & $(0.1495,0.1447)$ & $[-3.0\times 10^{-3}, 1.0091]$ & 9.613 \\
-          & WENO3-Z     & $3.018\times 10^{-2}$ & 0.67 & $3.695\times 10^{-3}$ & $1.455\times 10^{-2}$ & $(0.1490,0.1447)$ & $[-3.7\times 10^{-3}, 1.0039]$ & 9.584 \\
-          & CWENO5-Z    & $2.482\times 10^{-2}$ & 0.68 & $3.874\times 10^{-3}$ & $1.178\times 10^{-2}$ & $(0.1478,0.1447)$ & $[-8.0\times 10^{-5}, 1.0058]$ & 19.656 \\
-\midrule
-Irregular & First-order & $1.589\times 10^{-1}$ & 0.44 & $2.841\times 10^{-2}$ & $5.406\times 10^{-2}$ & $(0.2103,0.1610)$ & $[0, 0.8974]$ & 0.713 \\
-          & TVD-BJ      & $4.618\times 10^{-2}$ & 0.72 & $1.054\times 10^{-2}$ & $1.585\times 10^{-2}$ & $(0.1498,0.1465)$ & $[-5.8\times 10^{-12}, 1]$ & 3.489 \\
-          & ENO2        & $6.175\times 10^{-2}$ & 0.69 & $1.542\times 10^{-2}$ & $1.867\times 10^{-2}$ & $(0.1524,0.1501)$ & $[-1.8\times 10^{-8}, 0.9999]$ & 3.484 \\
-          & ENO3        & $4.205\times 10^{-2}$ & 0.75 & $9.877\times 10^{-3}$ & $1.434\times 10^{-2}$ & $(0.1487,0.1463)$ & $[-1.5\times 10^{-8}, 1.00004]$ & 15.814 \\
-          & WENO3-Z     & $4.148\times 10^{-2}$ & 0.76 & $9.810\times 10^{-3}$ & $1.409\times 10^{-2}$ & $(0.1486,0.1463)$ & $[-4.2\times 10^{-4}, 1.0006]$ & 15.719 \\
-          & CWENO5-Z    & $3.485\times 10^{-2}$ & 0.81 & $8.958\times 10^{-3}$ & $1.178\times 10^{-2}$ & $(0.1480,0.1463)$ & $[-3.2\times 10^{-5}, 1.00001]$ & 32.565 \\
+First-order & $2.393\times 10^{-1}$ & $1.808\times 10^{-1}$ & 0.40 & $3.945\times 10^{-2}$ & $5.417\times 10^{-2}$ & $(0.2166, 0.1745)$ & $[0, 0.8710]$ & 1.251 \\
+TVD-BJ      & $8.849\times 10^{-2}$ & $5.393\times 10^{-2}$ & 0.71 & $1.315\times 10^{-2}$ & $1.724\times 10^{-2}$ & $(0.1510, 0.1478)$ & $[-4.2{\times}10^{-14}, 1.0000]$ & 13.182 \\
+ENO2        & $1.119\times 10^{-1}$ & $7.303\times 10^{-2}$ & 0.62 & $2.019\times 10^{-2}$ & $1.967\times 10^{-2}$ & $(0.1536, 0.1535)$ & $[-3.4{\times}10^{-5}, 0.9997]$ & 13.408 \\
+ENO3        & $7.567\times 10^{-2}$ & $4.598\times 10^{-2}$ & 0.72 & $1.195\times 10^{-2}$ & $1.454\times 10^{-2}$ & $(0.1490, 0.1473)$ & $[-2.3{\times}10^{-7}, 1.0000]$ & 69.958 \\
+WENO3-Z     & $7.488\times 10^{-2}$ & $4.534\times 10^{-2}$ & 0.72 & $1.187\times 10^{-2}$ & $1.426\times 10^{-2}$ & $(0.1489, 0.1472)$ & $[-4.1{\times}10^{-4}, 1.0005]$ & 69.195 \\
+CWENO5-Z    & $6.636\times 10^{-2}$ & $3.915\times 10^{-2}$ & 0.76 & $1.073\times 10^{-2}$ & $1.248\times 10^{-2}$ & $(0.1486, 0.1471)$ & $[-2.1{\times}10^{-5}, 1.00001]$ & 141.464 \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-At matched cell counts ($256\times 64 = 16{,}384$ squares in Table~\ref{tab:p2_struct} vs.\ $16{,}896$ nested triangles in Table~\ref{tab:p2_unstruct}), smoothed unstructured triangles stay remarkably close to the flow-aligned Cartesian control: CWENO5-Z attains $L^1 = 2.48\times 10^{-2}$ vs.\ $2.20\times 10^{-2}$ on Cartesian squares, and nested first-order ($1.22\times 10^{-1}$) even edges out Cartesian first-order ($1.41\times 10^{-1}$). Removing Lloyd smoothing increases cross-stream mass leakage by $5.8\times$ for first-order upwind ($4.90\times 10^{-3} \to 2.84\times 10^{-2}$) versus $2.3\times$ for CWENO5-Z ($3.87\times 10^{-3} \to 8.96\times 10^{-3}$), while CWENO5-Z approaches the asymptotic contact rate ($\mathrm{EOC}_1 = 0.81 \approx 5/6$) with bounds $[-3.2\times 10^{-5}, 1.00001]$.
+On irregular triangles, first-order upwind loses the flat top ($u_{\max} = 0.871$) and leaks $15.8\%$ of total mass across $y = 0.25, 0.75$. Higher-order reconstructions suppress both streamwise spill and lateral leakage monotonically: CWENO5-Z cuts $L^1$ error by $4.6\times$ and cross-stream leakage by $3.7\times$ relative to first order ($\mathrm{EOC}_1 = 0.76$), keeping $\sigma_x, \sigma_y$ close to $0.1443$ with negligible overshoot.
 
 \FloatBarrier
 
@@ -1069,20 +649,24 @@ At matched cell counts ($256\times 64 = 16{,}384$ squares in Table~\ref{tab:p2_s
 \label{sec:p3}
 %======================================================================
 
-On $\Omega = (-2.5, 2.5)^2$ up to $T = 1.0$ ($\mathrm{CFL} = 0.45$, global Rusanov $\alpha = 1$), we solve the nonconvex Kurganov--Petrova--Popov benchmark~\cite{Kurganov2007}:
+\subsection*{Problem Setup}
+
+On $\Omega = (-2.5, 2.5)^2$ and $t \in [0, 1]$, we solve the nonconvex scalar conservation law of Kurganov, Petrova, and Popov~\cite{Kurganov2007}:
 \begin{equation}
 \label{eq:p3}
-\frac{\partial u}{\partial t} + \frac{\partial}{\partial x}(\sin u) + \frac{\partial}{\partial y}(\cos u) = 0, \qquad
-u_0(x,y) = \begin{cases}
-\dfrac{7\pi}{2}, & x^2 + y^2 \le 1,\\[5pt]
-\dfrac{\pi}{4}, & x^2 + y^2 > 1,
+\begin{cases}
+\partial_t u + \partial_x(\sin u) + \partial_y(\cos u) = 0 & \text{in } \Omega \times (0,1), \\
+u(x,y,0) = \tfrac{7\pi}{2}\,\mathbf{1}_{\{x^2+y^2 \le 1\}} + \tfrac{\pi}{4}\,\mathbf{1}_{\{x^2+y^2 > 1\}} & \text{in } \Omega, \\
+u = \tfrac{\pi}{4} & \text{on } \partial\Omega,
 \end{cases}
 \end{equation}
-with exact disk--cell initial averages and constant Dirichlet boundary value $u = \pi/4$. Because $\mathbf{f}''(u) = (-\sin u, -\cos u)^T$ changes sign repeatedly across $[\pi/4, 7\pi/2]$, the unique Kru\v{z}kov entropy solution~\cite{Kruzkov1970} forms a rotating composite shock--rarefaction spiral.
+with $\mathrm{CFL} = 0.45$, global Rusanov dissipation $\alpha = 1$, and exact disk--cell overlap initialization. TVD uses the less compressive Minmod limiter on Cartesian grids and Barth--Jespersen on triangles.
+
+Unlike Problems~1 and~2, $\mathbf{f}''(u) = (-\sin u, -\cos u)^T$ changes sign repeatedly across $[\pi/4, 7\pi/2]$, so the Kru\v{z}kov entropy solution is a rotating composite shock--rarefaction spiral. This test checks whether low-dissipation high-order schemes converge to the correct entropy solution when the flux is nonconvex.
 
 \subsection{Structured Cartesian Results}
 
-On Cartesian grids ($N \in \{100, 200, 400, 800\}$), all six RK5 schemes (using Minmod for TVD) are compared against the cell-averaged restriction of a strictly monotone $1600\times 1600$ first-order Forward Euler Rusanov reference ($1423$ steps, $17.54\,\text{s}$ on 4 ranks, $u \in [0.785398, 10.9956]$).
+On grids $N \in \{100, 200, 400, 800\}$, all six RK5 schemes are compared against the cell-averaged restriction of a strictly monotone $1600^2$ first-order Forward Euler Rusanov reference ($1{,}423$ steps, $17.54\,\text{s}$). Results are shown in Figures~\ref{fig:p3_fields}--\ref{fig:p3_zoom} and Table~\ref{tab:p3_struct}.
 
 \begin{figure}[tbp]
 \centering
@@ -1111,7 +695,7 @@ On Cartesian grids ($N \in \{100, 200, 400, 800\}$), all six RK5 schemes (using 
     \end{scope}
   }
   \begin{scope}[shift={(14.20,0.65)}]
-    \node[anchor=south west, inner sep=0pt] at (0,0) {\includegraphics[width=0.30cm, height=7.6cm]{cbar_kpp_v.png}};
+    \node[anchor=south west, inner sep=0pt] at (0,0) {\includegraphics[width=0.30cm, height=7.6cm]{cbar_paraview_v.png}};
     \draw[black, thin] (0,0) rectangle (0.30,7.6);
     \foreach \val/\frac in {0.79/0.0, 3.34/0.25, 5.89/0.5, 8.44/0.75, 11.00/1.0} {
       \draw[black, thin] (0.30,\frac*7.6) -- (0.39,\frac*7.6) node[right, font=\scriptsize] {\val};
@@ -1119,7 +703,7 @@ On Cartesian grids ($N \in \{100, 200, 400, 800\}$), all six RK5 schemes (using 
     \node[above, font=\scriptsize] at (0.15,7.7) {$u$};
   \end{scope}
 \end{tikzpicture}
-\caption{Problem~3 structured KPP solution at $T=1.0$ on the $800\times 800$ grid over $[-2.5,2.5]^2$ (shared $[\pi/4, 7\pi/2]$ color scale).}
+\caption{Problem~3 structured KPP solution at $T=1.0$ on the $800\times 800$ grid over $[-2.5,2.5]^2$ (shared $[\pi/4, 7\pi/2]$ scale).}
 \label{fig:p3_fields}
 \end{figure}
 
@@ -1154,133 +738,45 @@ On Cartesian grids ($N \in \{100, 200, 400, 800\}$), all six RK5 schemes (using 
     \end{scope}
   }
 \end{tikzpicture}
-\caption{Zoomed view of the upper-left quadrant $[-1.55,0.25]\times[-0.15,1.65]$ in structured Problem~3 ($800^2$). Notice the progressive narrowing of the teal rarefaction band from TVD-Minmod through ENO3 and the indented outer shock in WENO3-Z, culminating in complete direct-shock pinch-off in WENO5-Z (circle marks $(-0.853, 0.634)$, where WENO5-Z reaches $10.982$ vs.\ $5.042$ in ENO3).}
+\caption{Zoom of the upper-left quadrant $[-1.55,0.25]\times[-0.15,1.65]$ in structured Problem~3 ($800^2$). The circle marks $(-0.853, 0.634)$, where WENO5-Z locks onto the direct shock ($u=10.982$) while ENO3 stays inside the rarefaction ($u=5.042$).}
 \label{fig:p3_zoom}
 \end{figure}
 
-\begin{figure}[tbp]
-\centering
-\begin{tikzpicture}[>=Stealth]
-  \begin{scope}[shift={(0,0)}]
-    \def\PW{5.55} \def\PH{3.95}
-    \foreach \yt/\lbl in {0.1237/{0.2}, 1.1998/{0.5}, 2.0138/{1.0}, 2.8279/{2.0}, 3.6419/{4.0}} {
-      \draw[black!12, thin] (0,\yt) -- (\PW,\yt);
-      \draw[black, thin] (0,\yt) -- (-0.08,\yt) node[left, font=\tiny] {\lbl};
-    }
-    \foreach \xt/\lbl in {0.4919/{$1/800$}, 2.0199/{$1/400$}, 3.5478/{$1/200$}, 5.0758/{$1/100$}} {
-      \draw[black!12, thin] (\xt,0) -- (\xt,\PH);
-      \draw[black, thin] (\xt,0) -- (\xt,-0.08) node[below, font=\tiny] {\lbl};
-    }
-    \draw[dotted, black!60, thick] plot coordinates {\pThreeSlopeOne};
-    \node[font=\tiny, black!70, below right] at (1.20,1.18) {$h^{1}$};
-
-    \draw[cFirst, thick, mark=*, mark size=1.3pt] plot coordinates {\pThreeConvFirst};
-    \draw[cTvd, thick, densely dashed, mark=triangle*, mark size=1.5pt] plot coordinates {\pThreeConvTvd};
-    \draw[cEnoTwo, thick, dashdotted, mark=o, mark size=1.4pt] plot coordinates {\pThreeConvEnoTwo};
-    \draw[cEnoThree, thick, mark=square*, mark size=1.2pt] plot coordinates {\pThreeConvEnoThree};
-    \draw[cWenoThree, thick, densely dotted, mark=diamond, mark size=1.5pt] plot coordinates {\pThreeConvWenoThree};
-    \draw[cWenoFive, thick, mark=diamond*, mark size=1.6pt] plot coordinates {\pThreeConvWenoFive};
-
-    \draw[black, thin] (0,0) rectangle (\PW,\PH);
-    \node[above, font=\footnotesize] at (0.5*\PW,\PH+0.06) {(a) $L^1$ discrepancy vs.\ $1600^2$ monotone ref.};
-    \node[below, font=\scriptsize] at (0.5*\PW,-0.34) {Grid spacing $h = 5/N$};
-    \node[rotate=90, anchor=south, font=\scriptsize] at (-0.64,0.5*\PH) {$L^1$ discrepancy};
-    \node[anchor=north west, fill=white, draw=black!35, thin, inner sep=2pt, font=\tiny] at (0.10,\PH-0.08) {%
-      \begin{tabular}{@{}ll@{}}
-      \textcolor{cFirst}{\rule[2pt]{7pt}{1.1pt}} First-order &
-      \textcolor{cTvd}{\rule[2pt]{3pt}{1.1pt}\hspace{1pt}\rule[2pt]{3pt}{1.1pt}} TVD / ENO2 \\
-      \textcolor{cEnoThree}{\rule[2pt]{7pt}{1.1pt}} ENO3 &
-      \textcolor{cWenoThree}{\rule[2pt]{1.5pt}{1.1pt}\hspace{1pt}\rule[2pt]{1.5pt}{1.1pt}\hspace{1pt}\rule[2pt]{1.5pt}{1.1pt}} WENO3-Z \\
-      \textcolor{cWenoFive}{\rule[2pt]{7pt}{1.2pt}} WENO5-Z &
-      \end{tabular}};
-  \end{scope}
-
-  \begin{scope}[shift={(7.45,0)}]
-    \def\PW{5.55} \def\PH{3.95}
-    \foreach \xv in {-1.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.5} {
-      \pgfmathsetmacro{\xp}{(\xv+1.5)/3.0*\PW}
-      \draw[black!12, thin] (\xp,0) -- (\xp,\PH);
-      \draw[black, thin] (\xp,0) -- (\xp,-0.08) node[below, font=\tiny] {\xv};
-    }
-    \foreach \uv in {2, 4, 6, 8, 10} {
-      \pgfmathsetmacro{\yp}{(\uv-0.2)/11.5*\PH}
-      \draw[black!12, thin] (0,\yp) -- (\PW,\yp);
-      \draw[black, thin] (0,\yp) -- (-0.08,\yp) node[left, font=\tiny] {\uv};
-    }
-    \begin{scope}
-      \clip (0,0) rectangle (\PW,\PH);
-      \begin{scope}[xscale={\PW/3.0}, yscale={\PH/11.5}, shift={(1.5,-0.2)}]
-        \draw[cFirst, thick] plot coordinates {\pThreeCutFirst};
-        \draw[cEnoTwo, thick, dashdotted] plot coordinates {\pThreeCutEnoTwo};
-        \draw[cTvd, thick, densely dashed] plot coordinates {\pThreeCutTvd};
-        \draw[cEnoThree, thick] plot coordinates {\pThreeCutEnoThree};
-        \draw[cWenoThree, thick, densely dotted] plot coordinates {\pThreeCutWenoThree};
-        \draw[cWenoFive, thick] plot coordinates {\pThreeCutWenoFive};
-      \end{scope}
-    \end{scope}
-    \draw[black, thin] (0,0) rectangle (\PW,\PH);
-    \node[above, font=\footnotesize] at (0.5*\PW,\PH+0.06) {(b) Horizontal cut at $y = 0.6344$ ($800^2$)};
-    \node[below, font=\scriptsize] at (0.5*\PW,-0.34) {Coordinate $x$};
-    \node[rotate=90, anchor=south, font=\scriptsize] at (-0.60,0.5*\PH) {$u(x, 0.6344, 1)$};
-  \end{scope}
-\end{tikzpicture}
-\caption{Problem~3 structured quantitative comparison: (a)~$L^1$ discrepancy against the $1600^2$ monotone reference; (b)~horizontal slice at $y = 0.6344$ showing the missing rarefaction shelf ($u \in [4.7, 5.8]$) in WENO5-Z.}
-\label{fig:p3_quant}
-\end{figure}
-
 \begin{table}[tbp]
-\centering\scriptsize\setlength{\tabcolsep}{3.0pt}
-\caption{Problem~3 structured KPP discrepancy under unified RK5 relative to the $1600^2$ monotone Forward Euler Rusanov reference (4 MPI ranks).}
+\centering\scriptsize\setlength{\tabcolsep}{3.4pt}
+\caption{Problem~3 structured KPP discrepancy against the $1600^2$ monotone Forward Euler reference (informational runtimes at $800^2$, 4 OpenMPI ranks, Apple M4).}
 \label{tab:p3_struct}
-\begin{tabular}{@{}lrrrrrrrcr@{}}
+\begin{tabular}{@{}lrrrrrcrr@{}}
 \toprule
-Scheme & $L^1(100^2)$ & $L^1(200^2)$ & $L^1(400^2)$ & $L^1(800^2)$ & $L^2(800^2)$ & $L^\infty(800^2)$ & Bounds ($800^2$) & $\max_n R_M^n$ & Time [s] \\
+Scheme & $L^1(400^2)$ & $L^1(800^2)$ & $L^2(800^2)$ & $L^\infty(800^2)$ & Bounds ($800^2$) & $\max_n R_M^n$ & Time [s] \\
 \midrule
-First-order & 4.081 & 2.285 & 1.157 & 0.452 & 0.733 & 4.320 & $[0.7854, 10.9956]$ & $1.13\times 10^{-12}$ & 16.344 \\
-TVD-Minmod  & 1.428 & 0.665 & 0.245 & 0.281 & 0.604 & 4.395 & $[0.7854, 10.9956]$ & $1.10\times 10^{-12}$ & 18.929 \\
-ENO2        & 1.428 & 0.665 & 0.245 & 0.281 & 0.604 & 4.395 & $[0.7854, 10.9956]$ & $1.09\times 10^{-12}$ & 17.644 \\
-ENO3        & 1.752 & 0.976 & 0.553 & 0.534 & 1.096 & 5.383 & $[0.7854, 10.9956]$ & $1.02\times 10^{-12}$ & 38.084 \\
-WENO3-Z     & 1.893 & 1.124 & 0.580 & 0.555 & 1.136 & 5.441 & $[0.7824, 10.9982]$ & $1.86\times 10^{-12}$ & 48.665 \\
-WENO5-Z     & 2.215 & 1.610 & 1.305 & 1.262 & 2.104 & 5.930 & $[0.7854, 10.9956]$ & $2.07\times 10^{-12}$ & 94.583 \\
+First-order & 1.157 & 0.452 & 0.733 & 4.320 & $[0.7854, 10.9956]$ & $1.13\times 10^{-12}$ & 16.344 \\
+TVD-Minmod  & 0.245 & 0.281 & 0.604 & 4.395 & $[0.7854, 10.9956]$ & $1.10\times 10^{-12}$ & 18.929 \\
+ENO2        & 0.245 & 0.281 & 0.604 & 4.395 & $[0.7854, 10.9956]$ & $1.09\times 10^{-12}$ & 17.644 \\
+ENO3        & 0.553 & 0.534 & 1.096 & 5.383 & $[0.7854, 10.9956]$ & $1.02\times 10^{-12}$ & 38.084 \\
+WENO3-Z     & 0.580 & 0.555 & 1.136 & 5.441 & $[0.7824, 10.9982]$ & $1.86\times 10^{-12}$ & 48.665 \\
+WENO5-Z     & 1.305 & 1.262 & 2.104 & 5.930 & $[0.7854, 10.9956]$ & $2.07\times 10^{-12}$ & 94.583 \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-Figures~\ref{fig:p3_fields}--\ref{fig:p3_quant} and Table~\ref{tab:p3_struct} reproduce the nonconvex composite-wave failure of~\cite{Kurganov2007}. TVD-Minmod and ENO2 coincide to three digits ($0.245$ at $400^2$, $0.281$ at $800^2$) and preserve exact bounds $[\pi/4, 7\pi/2]$. At $800^2$, ENO3 ($0.534$) and WENO3-Z ($0.555$) stall at $\mathrm{EOC}_1 \approx 0.05$--$0.06$ with narrowed upper-left rarefaction bands (width $0.32$ and $0.29$ along $y=0.6344$ vs.\ $0.43$ in first-order), while WENO5-Z snaps directly from $\pi/4$ to $7\pi/2$ across a straight diagonal chord and stalls at $L^1 = 1.262$ ($\mathrm{EOC}_1 = 0.05$).
+TVD-Minmod and ENO2 coincide to three digits and capture the rotating spiral cleanly. ENO3 and WENO3-Z visibly narrow the upper-left rarefaction band and stall under refinement, while WENO5-Z snaps directly from $7\pi/2$ to $\pi/4$ across the upper-left arc ($L^1 = 1.262$).
 
 \subsection{Unstructured Triangular Results}
 
-On nested Delaunay meshes of $3{,}200$, $12{,}800$, and $51{,}200$ triangles ($r = 1, 2, 3$ from a $20\times 20$ smoothed base mesh), discrepancies are measured via exact 1-to-4 conservative restriction against a $204{,}800$-triangle ($r = 4$) strictly monotone first-order Forward Euler reference ($628$ steps, $1.75\,\text{s}$ on 4 ranks).
-
-\begin{table}[tbp]
-\centering\footnotesize\setlength{\tabcolsep}{3.0pt}
-\caption{Problem~3 unstructured KPP discrepancy under unified RK5 relative to the $204{,}800$-triangle monotone reference (4 MPI ranks, $\max_n R_M^n \le 2.93\times 10^{-13}$).}
-\label{tab:p3_unstruct}
-\begin{tabular}{@{}lrrrrrrcr@{}}
-\toprule
-Scheme & $L^1(3{,}200)$ & $L^1(12{,}800)$ & $L^1(51{,}200)$ & $\mathrm{EOC}_1$ & $L^2(51{,}200)$ & $L^\infty(51{,}200)$ & Bounds ($51{,}200$) & Time [s] \\
-\midrule
-First-order & 5.026 & 2.527 & 0.984 & 1.36 & 1.010 & 4.138 & $[0.7854, 10.9954]$ & 1.737 \\
-TVD-BJ      & 3.704 & 3.757 & 3.556 & 0.08 & 3.322 & 5.899 & $[0.7854, 10.9956]$ & 5.659 \\
-ENO2        & 2.512 & 1.509 & 1.391 & 0.12 & 1.749 & 5.219 & $[0.7279, 11.0000]$ & 5.940 \\
-ENO3        & 3.396 & 3.045 & 2.887 & 0.08 & 3.114 & 6.110 & $[0.5138, 11.4574]$ & 18.643 \\
-WENO3-Z     & 3.087 & 2.799 & 2.677 & 0.06 & 2.977 & 5.892 & $[0.5405, 11.3350]$ & 17.960 \\
-CWENO5-Z    & 3.249 & 2.977 & 2.862 & 0.06 & 3.150 & 5.953 & $[0.7441, 11.1242]$ & 33.970 \\
-\bottomrule
-\end{tabular}
-\end{table}
+On raw perturbed meshes from a $20\times 20$ base lattice across $r \in \{1,2,3\}$ ($3{,}200$, $12{,}800$, and $51{,}200$ triangles, $q_{\min} \ge 0.180$), the $r=3$ end states and metrics are shown in Figure~\ref{fig:p3_unstruct_fields} and Table~\ref{tab:p3_unstruct}.
 
 \begin{figure}[tbp]
 \centering
 \begin{tikzpicture}
   \def\W{4.15}
   \foreach \sc/\ttl/\px/\py in {
-    first/{First-order ($L^1=0.984$)}/0/4.95,
-    tvd/{TVD-BJ ($L^1=3.556$)}/4.80/4.95,
-    eno2/{ENO2 ($L^1=1.391$)}/9.60/4.95,
-    eno3/{ENO3 ($L^1=2.887$)}/0/0,
-    weno3/{WENO3-Z ($L^1=2.677$)}/4.80/0,
-    weno5/{CWENO5-Z ($L^1=2.862$)}/9.60/0%
+    first/First-order/0/4.95,
+    tvd/TVD-BJ/4.80/4.95,
+    eno2/ENO2/9.60/4.95,
+    eno3/ENO3/0/0,
+    weno3/WENO3-Z/4.80/0,
+    weno5/CWENO5-Z/9.60/0%
   } {
     \begin{scope}[shift={(\px,\py)}]
       \node[anchor=south west, inner sep=0pt] at (0,0) {\includegraphics[width=\W cm, height=\W cm]{p4_kpp_\sc.png}};
@@ -1297,7 +793,7 @@ CWENO5-Z    & 3.249 & 2.977 & 2.862 & 0.06 & 3.150 & 5.953 & $[0.7441, 11.1242]$
     \end{scope}
   }
   \begin{scope}[shift={(14.20,0.65)}]
-    \node[anchor=south west, inner sep=0pt] at (0,0) {\includegraphics[width=0.30cm, height=7.6cm]{cbar_kpp_v.png}};
+    \node[anchor=south west, inner sep=0pt] at (0,0) {\includegraphics[width=0.30cm, height=7.6cm]{cbar_paraview_v.png}};
     \draw[black, thin] (0,0) rectangle (0.30,7.6);
     \foreach \val/\frac in {0.79/0.0, 3.34/0.25, 5.89/0.5, 8.44/0.75, 11.00/1.0} {
       \draw[black, thin] (0.30,\frac*7.6) -- (0.39,\frac*7.6) node[right, font=\scriptsize] {\val};
@@ -1305,166 +801,45 @@ CWENO5-Z    & 3.249 & 2.977 & 2.862 & 0.06 & 3.150 & 5.953 & $[0.7441, 11.1242]$
     \node[above, font=\scriptsize] at (0.15,7.7) {$u$};
   \end{scope}
 \end{tikzpicture}
-\caption{Problem~3 unstructured KPP end state at $T=1.0$ ($51{,}200$ nested Delaunay triangles, shared $[\pi/4, 7\pi/2]$ scale). TVD-BJ, ENO3, WENO3-Z, and CWENO5-Z all collapse across the upper-left arc, whereas ENO2 preserves the outer rarefaction band.}
+\caption{Problem~3 unstructured KPP solution at $T=1.0$ on $51{,}200$ raw perturbed triangles ($r=3$, $q_{\min}=0.180$, shared $[\pi/4, 7\pi/2]$ scale).}
 \label{fig:p3_unstruct_fields}
 \end{figure}
 
-In contrast to the Cartesian suite---where only WENO5-Z exhibits a full upper-left collapse at $T=1.0$---four of the five higher-order unstructured schemes (TVD-BJ, ENO3, WENO3-Z, and CWENO5-Z) collapse across the entire upper-left arc (Figure~\ref{fig:p3_unstruct_fields} and Table~\ref{tab:p3_unstruct}), stalling at $L^1 \approx 2.68$--$3.56$ ($\mathrm{EOC}_1 \le 0.08$). Only unstructured ENO2 ($L^1 = 1.391$) retains the intermediate rarefaction shelf along $y = 0.6344$ ($45$ shelf samples in $u \in [3.5, 6.5]$ vs.\ $62$ for first-order and $3$--$5$ for TVD-BJ, ENO3, WENO3-Z, and CWENO5-Z).
-
-\subsection{Mathematical and Numerical Analysis of the Entropy Failure}
-\label{sec:kpp_analysis}
-
-To explain both the failure itself and the stark structured-versus-unstructured asymmetry, we analyze the local radial Riemann problem along outward unit normal $\mathbf{n}(\theta) = (\cos\theta, \sin\theta)^T$:
-\begin{equation}
-\label{eq:kpp_proj}
-f_{\mathbf{n}}(u) = \mathbf{f}(u)\cdot\mathbf{n}(\theta) = \sin(u + \theta), \qquad
-f_{\mathbf{n}}'(u) = \cos(u + \theta), \qquad
-f_{\mathbf{n}}''(u) = -\sin(u + \theta).
-\end{equation}
-Across the jump $\Delta u = u_{\mathrm{in}} - u_{\mathrm{out}} = \frac{7\pi}{2} - \frac{\pi}{4} = \frac{13\pi}{4}$ ($585^\circ$), $f_{\mathbf{n}}$ has three inflection points. Recall that the Lax shock inequality is equivalent to Oleinik's E-condition~\cite{Oleinik1959} and Kru\v{z}kov's entropy criterion~\cite{Kruzkov1970} \emph{only for genuinely nonlinear fluxes} ($f_{\mathbf{n}}'' \ne 0$). For a direct shock $u_{\mathrm{in}} \to u_{\mathrm{out}}$, the Rankine--Hugoniot speed is
-\begin{equation}
-\label{eq:s_direct}
-s_{\mathrm{direct}}(\theta)
-= \frac{f_{\mathbf{n}}(u_{\mathrm{in}}) - f_{\mathbf{n}}(u_{\mathrm{out}})}{u_{\mathrm{in}} - u_{\mathrm{out}}}
-= \frac{-\cos\theta - \sin(\theta + \pi/4)}{13\pi/4},
-\end{equation}
-while the endpoint characteristic speeds are $f_{\mathbf{n}}'(u_{\mathrm{in}}) = \sin\theta$ and $f_{\mathbf{n}}'(u_{\mathrm{out}}) = \cos(\theta + \pi/4)$.
-
-\begin{itemize}
-  \item \emph{Strict Lax admissibility over the upper-left arc:} Direct evaluation of~\eqref{eq:s_direct} shows that $f_{\mathbf{n}}'(u_{\mathrm{in}}) > s_{\mathrm{direct}}(\theta) > f_{\mathbf{n}}'(u_{\mathrm{out}})$ holds throughout $\theta \in (53.9^\circ, 171.1^\circ)$. Compressivity peaks at $\theta = 5\pi/8 = 112.5^\circ$, where the direct shock is \emph{stationary} ($s_{\mathrm{direct}} = 0$) with $f_{\mathbf{n}}'(u_{\mathrm{in}}) = +0.924 > 0 > -0.924 = f_{\mathbf{n}}'(u_{\mathrm{out}})$; at $\theta = 3\pi/4 = 135^\circ$, it remains strongly compressive ($+0.707 > +0.069 > -1.000$). Consequently, the direct shock is a locally stable weak solution that sweeps nearby perturbations back into the discontinuity.
-  \item \emph{Violation of Oleinik's E-condition:} For a downward jump ($u_L > u_R$), Oleinik admissibility requires the graph of $f_{\mathbf{n}}$ on $[u_R, u_L]$ to lie on or \emph{below} the direct chord. Instead, $\sin(u+\theta)$ bulges strictly above the chord (peaking at $+1$, exceeding the chord by $+0.617$ at $112.5^\circ$ and $+0.676$ at $135^\circ$; Figure~\ref{fig:kpp_analysis}a). The unique Kru\v{z}kov solution follows the \emph{upper concave envelope}: at $\theta = 135^\circ$, an inner sonic shock ($7\pi/2 \to 5.55$, speed $s_{\mathrm{in}} = -0.054$), a smooth rarefaction fan ($5.55 \to 5.28$), and an outer sonic shock ($5.28 \to \pi/4$, speed $s_{\mathrm{out}} = +0.217$), straddling $s_{\mathrm{direct}} = +0.069$.
-\end{itemize}
-
-\begin{figure}[tbp]
-\centering
-\begin{tikzpicture}[>=Stealth]
-  % Left: Projected flux f_n(u) vs chord vs upper concave envelope at theta = 3pi/4
-  \begin{scope}[shift={(0,0)}]
-    \def\PW{6.20} \def\PH{3.95}
-    \foreach \uv/\lbl in {0.7854/{$\frac{\pi}{4}$}, 3.1416/{$\pi$}, 5.4978/{$\frac{7\pi}{4}$}, 7.8540/{$\frac{5\pi}{2}$}, 10.9956/{$\frac{7\pi}{2}$}} {
-      \pgfmathsetmacro{\xp}{(\uv-0.4)/11.0*\PW}
-      \draw[black!12, thin] (\xp,0) -- (\xp,\PH);
-      \draw[black, thin] (\xp,0) -- (\xp,-0.08) node[below, font=\tiny] {\lbl};
-    }
-    \foreach \fv/\lbl in {-1.0/{$-1.0$}, -0.5/{$-0.5$}, 0.0/{$0.0$}, 0.5/{$0.5$}, 1.0/{$1.0$}} {
-      \pgfmathsetmacro{\yp}{(\fv+1.18)/2.38*\PH}
-      \draw[black!12, thin] (0,\yp) -- (\PW,\yp);
-      \draw[black, thin] (0,\yp) -- (-0.08,\yp) node[left, font=\tiny] {\lbl};
-    }
-    \begin{scope}
-      \clip (0,0) rectangle (\PW,\PH);
-      \begin{scope}[xscale={\PW/11.0}, yscale={\PH/2.38}, shift={(-0.4,1.18)}]
-        \draw[cEnoTwo, thick] plot coordinates {\kppFluxCurve};
-        \draw[cWenoFive, thick, dashed] plot coordinates {\kppDirectChord};
-        \draw[cTvd, very thick] plot coordinates {\kppConcaveEnv};
-      \end{scope}
-      \foreach \ux/\uy/\col in {0.7854/0.0/black, 10.9956/0.7071/black, 5.2779/0.9759/cTvd, 5.5536/0.9985/cTvd} {
-        \pgfmathsetmacro{\px}{(\ux-0.4)/11.0*\PW}
-        \pgfmathsetmacro{\py}{(\uy+1.18)/2.38*\PH}
-        \fill[\col] (\px,\py) circle (1.7pt);
-      }
-    \end{scope}
-    % Annotations in clean open space
-    \pgfmathsetmacro{\ax}{(5.50-0.4)/11.0*\PW}
-    \pgfmathsetmacro{\aytop}{(1.00+1.18)/2.38*\PH}
-    \pgfmathsetmacro{\aych}{(0.326+1.18)/2.38*\PH}
-    \draw[<->, black!75, thin] (\ax,\aych+0.04) -- (\ax,\aytop-0.05)
-      node[midway, right, font=\tiny, fill=white, inner sep=1pt] {$+0.676$};
-    \draw[black, thin] (0,0) rectangle (\PW,\PH);
-    \node[above, font=\footnotesize] at (0.5*\PW,\PH+0.06) {(a) Projected flux $f_{\mathbf{n}}(u)=\sin(u+\tfrac{3\pi}{4})$};
-    \node[below, font=\scriptsize] at (0.5*\PW,-0.38) {State $u$};
-    \node[rotate=90, anchor=south, font=\scriptsize] at (-0.75,0.5*\PH) {$f_{\mathbf{n}}(u)$};
-    \node[anchor=south east, fill=white, draw=black!35, thin, inner sep=2.0pt, font=\tiny] at (\PW-0.08,0.08) {%
-      \begin{tabular}{@{}ll@{}}
-      \textcolor{cEnoTwo}{\rule[2pt]{7pt}{1.1pt}} & $f_{\mathbf{n}}(u) = \sin(u+\theta)$ \\
-      \textcolor{cTvd}{\rule[2pt]{7pt}{1.4pt}} & Oleinik concave env. \\
-      \textcolor{cWenoFive}{\rule[2pt]{3pt}{1.1pt}\hspace{1pt}\rule[2pt]{3pt}{1.1pt}} & Lax direct chord
-      \end{tabular}};
-  \end{scope}
-
-  % Right: Unstructured KPP L1 convergence
-  \begin{scope}[shift={(7.55,0)}]
-    \def\PW{5.50} \def\PH{3.95}
-    \foreach \yt/\lbl in {0.4389/{1.0}, 1.2118/{1.5}, 1.7601/{2.0}, 2.5330/{3.0}, 3.5066/{5.0}} {
-      \draw[black!12, thin] (0,\yt) -- (\PW,\yt);
-      \draw[black, thin] (0,\yt) -- (-0.08,\yt) node[left, font=\tiny] {\lbl};
-    }
-    \foreach \xt/\lbl in {0.6616/{0.044}, 2.7500/{0.088}, 4.8384/{0.177}} {
-      \draw[black!12, thin] (\xt,0) -- (\xt,\PH);
-      \draw[black, thin] (\xt,0) -- (\xt,-0.08) node[below, font=\tiny] {\lbl};
-    }
-    \begin{scope}[yscale={3.95/3.85}]
-      \draw[dotted, black!60, thick] plot coordinates {\pFourKppSlopeOne};
-      \draw[cFirst, thick, mark=*, mark size=1.3pt] plot coordinates {\pFourKppConvFirst};
-      \draw[cTvd, thick, densely dashed, mark=triangle*, mark size=1.5pt] plot coordinates {\pFourKppConvTvd};
-      \draw[cEnoTwo, thick, dashdotted, mark=o, mark size=1.4pt] plot coordinates {\pFourKppConvEnoTwo};
-      \draw[cEnoThree, thick, mark=square*, mark size=1.2pt] plot coordinates {\pFourKppConvEnoThree};
-      \draw[cWenoThree, thick, densely dotted, mark=diamond, mark size=1.5pt] plot coordinates {\pFourKppConvWenoThree};
-      \draw[cWenoFive, thick, mark=diamond*, mark size=1.6pt] plot coordinates {\pFourKppConvWenoFive};
-    \end{scope}
-    \node[font=\tiny, black!70, below right] at (3.55,2.28) {$h^{1}$};
-    \draw[black, thin] (0,0) rectangle (\PW,\PH);
-    \node[above, font=\footnotesize] at (0.5*\PW,\PH+0.06) {(b) Unstructured KPP $L^1$ discrepancy};
-    \node[below, font=\scriptsize] at (0.5*\PW,-0.38) {Max triangle diameter $h_{\mathrm{diam}}$};
-    \node[rotate=90, anchor=south, font=\scriptsize] at (-0.64,0.5*\PH) {$L^1$ discrepancy};
-    \node[anchor=south east, fill=white, draw=black!35, thin, inner sep=1.5pt, font=\tiny] at (\PW-0.07,0.06) {%
-      \setlength{\tabcolsep}{2.4pt}\renewcommand{\arraystretch}{0.88}%
-      \begin{tabular}{@{}ll@{}}
-      \textcolor{cFirst}{\rule[2pt]{6pt}{1.1pt}} First-order &
-      \textcolor{cEnoTwo}{\rule[2pt]{3.5pt}{1.0pt}\hspace{1pt}\rule[2pt]{1.3pt}{1.0pt}} ENO2 \\
-      \textcolor{cTvd}{\rule[2pt]{2.6pt}{1.1pt}\hspace{1pt}\rule[2pt]{2.6pt}{1.1pt}} TVD-BJ &
-      \textcolor{cWenoThree}{\rule[2pt]{1.3pt}{1.1pt}\hspace{1pt}\rule[2pt]{1.3pt}{1.1pt}\hspace{1pt}\rule[2pt]{1.3pt}{1.1pt}} WENO3-Z \\
-      \textcolor{cEnoThree}{\rule[2pt]{6pt}{1.1pt}} ENO3 &
-      \textcolor{cWenoFive}{\rule[2pt]{6pt}{1.2pt}} CWENO5-Z
-      \end{tabular}};
-  \end{scope}
-\end{tikzpicture}
-\caption{KPP entropy failure mechanism and unstructured convergence: (a)~projected flux $f_{\mathbf{n}}(u)=\sin(u+3\pi/4)$ showing the Lax-compressive direct chord lying strictly beneath the Oleinik upper concave envelope; (b)~unstructured KPP $L^1$ discrepancy ($3{,}200 \to 51{,}200$ triangles).}
-\label{fig:kpp_analysis}
-\end{figure}
-
-\paragraph{Endpoint-blind Rusanov locking and the early-time unzipping race.}
-The Rusanov flux~\eqref{eq:rusanov} evaluates $\mathbf{f}$ solely at the reconstructed traces $(u_L, u_R)$, never sampling the interior flux peak $+1$. A monotone first-order scheme immediately smears the $t = 0^+$ discontinuity over several cells, populating intermediate states $u \in (4.5, 6.5)$ whose characteristics ($f_{\mathbf{n}}' \approx +1 \gg s_{\mathrm{direct}}$) escape ahead of the slow direct shock and nucleate the outer sonic shock and rarefaction fan. Conversely, any sharp reconstruction pulls face traces back toward $(7\pi/2, \pi/4)$, starving $\hat{H}$ of intermediate states while Lax compressivity re-absorbs weak perturbations.
-
-Measuring the radial width $r_{\mathrm{out}} - r_{\mathrm{in}}$ of the intermediate band ($1.5 < u < 10.0$) across time snapshots (Table~\ref{tab:kpp_unzip}) demonstrates that \emph{even structured ENO3 and WENO3-Z lock onto the direct shock at $t = 0.1$--$0.2$} (width $0.009$--$0.010$, i.e.\ $1.5$ cells at $800^2$). Outside the compressive arc ($\theta \lesssim 90^\circ$ and $\theta \gtrsim 165^\circ$), the composite wave always nucleates and propagates laterally into the locked segment. Structured ENO3 and WENO3-Z barely unzip before $T = 1.0$ (leaving a narrowed band and stalling at $\mathrm{EOC}_1 = 0.05$--$0.06$), whereas structured WENO5-Z locks rigidly enough that $\theta \in [130^\circ, 145^\circ]$ remains pinned at $r \approx 1.05$--$1.07 \approx 1 + s_{\mathrm{direct}}\cdot 1$.
-
 \begin{table}[tbp]
 \centering\footnotesize\setlength{\tabcolsep}{4.5pt}
-\caption{Measured radial width $r_{\mathrm{out}} - r_{\mathrm{in}}$ of the KPP intermediate band ($1.5 < u < 10.0$) along $\theta = 112.5^\circ / 135^\circ$ over time ($h = 0.00625$ structured $800^2$; $h_{\mathrm{diam}} = 0.0442$ unstructured $51{,}200$ tris). Bold entries ($\approx 1$--$2$ cell widths) indicate direct-shock locking.}
-\label{tab:kpp_unzip}
-\begin{tabular}{@{}lcccl@{}}
+\caption{Problem~3 unstructured KPP summary at $r=3$ ($51{,}200$ raw perturbed triangles, $1{,}810$ RK5 steps; informational runtimes on 4 OpenMPI ranks, Apple M4).}
+\label{tab:p3_unstruct}
+\begin{tabular}{@{}lccrl@{}}
 \toprule
-& \multicolumn{3}{c}{Band width $r_{\mathrm{out}} - r_{\mathrm{in}}$ ($112.5^\circ / 135^\circ$)} & \\
-\cmidrule(lr){2-4}
-Solver / Scheme & $t = 0.1$ & $t = 0.5$ & $t = 1.0$ & Regime at $T = 1.0$ \\
+Scheme & Bounds $[u_{\min}, u_{\max}]$ & $\max_n R_M^n$ & Time [s] & Upper-left rarefaction \\
 \midrule
-Struct First-order       & $0.055 / 0.054$ & --- & $0.299 / 0.293$ & Immediate nucleation \\
-Struct TVD-Minmod        & $0.035 / 0.037$ & --- & $0.264 / 0.257$ & Immediate nucleation \\
-Struct ENO3              & $\mathbf{0.014} / \mathbf{0.019}$ & unzips & $0.251 / 0.222$ & Early lock, late unzip \\
-Struct WENO3-Z           & $\mathbf{0.014} / \mathbf{0.019}$ & unzips & $0.238 / 0.213$ & Early lock, late unzip (kinked) \\
-Struct WENO5-Z           & $\mathbf{0.014} / \mathbf{0.010}$ & $\mathbf{0.028} / \mathbf{0.010}$ & $0.231 / \mathbf{0.010}$ & Locked on $[130^\circ, 145^\circ]$ \\
-\midrule
-Unstruct First-order     & $0.103 / 0.096$ & $0.228 / 0.232$ & $0.372 / 0.358$ & Immediate nucleation \\
-Unstruct ENO2            & $0.068 / 0.067$ & $\mathbf{0.069} / 0.143$ & $0.206 / 0.239$ & Partial lock, unzips by $T=1$ \\
-Unstruct TVD-BJ          & $\mathbf{0.068} / \mathbf{0.051}$ & $\mathbf{0.069} / \mathbf{0.055}$ & $\mathbf{0.053} / \mathbf{0.062}$ & Locked on $[105^\circ, 150^\circ]$ \\
-Unstruct ENO3 / WENO3-Z  & $\mathbf{0.068} / \mathbf{0.044}$ & $\mathbf{0.051} / \mathbf{0.055}$ & $\mathbf{0.052} / \mathbf{0.051}$ & Locked on $[105^\circ, 150^\circ]$ \\
-Unstruct CWENO5-Z        & $\mathbf{0.051} / \mathbf{0.044}$ & $\mathbf{0.051} / \mathbf{0.051}$ & $\mathbf{0.035} / \mathbf{0.051}$ & Locked on $[105^\circ, 150^\circ]$ \\
+First-order & $[0.7854, 10.9954]$ & $3.35\times 10^{-13}$ & 6.391   & Intact \\
+TVD-BJ      & $[0.7854, 10.9956]$ & $2.42\times 10^{-13}$ & 33.719  & Pinched off \\
+ENO2        & $[0.3202, 11.3551]$ & $2.62\times 10^{-13}$ & 37.958  & Intact (slight top pinch) \\
+ENO3        & $[0.4119, 11.0972]$ & $2.55\times 10^{-13}$ & 113.534 & Pinched off \\
+WENO3-Z     & $[0.7694, 11.0284]$ & $3.92\times 10^{-13}$ & 114.924 & Pinched off \\
+CWENO5-Z    & $[0.7453, 11.0023]$ & $3.69\times 10^{-13}$ & 213.839 & Pinched off \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-\paragraph{Why unstructured fails across almost every higher-order scheme.}
-Comparing at equal cell area (structured $200^2$ with $h=0.025$ vs.\ unstructured $51{,}200$ triangles with $\sqrt{|K|}=0.022$) rules out mesh resolution: at $200^2$, structured TVD-Minmod already gives $L^1 = 0.665$ with a complete spiral, whereas unstructured TVD-BJ stays pinned at $L^1 = 3.556$. Four concrete implementation and geometric factors explain the split:
-\begin{enumerate}
-  \item \emph{1D Minmod vs.\ multi-cell vertex-ring Barth--Jespersen:} Structured Problem~3 uses 1D Minmod, which zeroes out slopes identically on every plateau cell adjacent to the jump. By contrast, unstructured TVD-BJ bounds $[u_{\min}, u_{\max}]$ over the entire vertex-connected ring ($\ge 6$ cells). For a transitional cell ($\bar{u}_c \approx 5.5$), that ring touches both plateaus ($\pi/4$ and $7\pi/2$), giving wide headroom so $\phi_c \approx 1$ barely damps the central least-squares gradient and steepens traces right back to the endpoints.
-  \item \emph{Why unstructured ENO2 survives:} ENO2 tests up to 10 two-neighbor simplex pairs and switches to the minimum-norm gradient when $4\beta_{\mathrm{sec}} < \beta_{\mathrm{pref}}$. On plateau cells bordering the shock, same-plateau pairs yield $\nabla p = \mathbf{0}$, restoring the shock-foot flattening that TVD-BJ lacks and providing enough cross-shock viscosity to unzip between $t=0.5$ and $t=1.0$.
-  \item \emph{2D directional $60^\circ$ $P^2$ sectors vs.\ 1D coordinate stencils:} Unstructured ENO3, WENO3-Z (weight exponent $q=4$), and CWENO5-Z ($q=3$) all share the same six overlapping $60^\circ$ directional $P^2$ sectors plus 3-point Gauss edge quadrature. For any shock orientation $\theta$, at least one quadratic sector sits cleanly on the smooth side of the discontinuity, delivering uncontaminated plateau traces $(7\pi/2, \pi/4)$ across the entire compressive arc. On Cartesian grids, 3-cell WENO3-Z has both linear sub-stencils straddling a 1-cell jump ($b_0 \approx b_1$), keeping weights partially blended until 5-cell WENO5-Z suppresses cross-shock viscosity below the unzipping threshold.
-  \item \emph{Cartesian $\ell^1$ staircase dissipation vs.\ unstructured $\ell^2$ normal dissipation:} Splitting global 1D Rusanov ($\alpha_x = \alpha_y = 1$) across horizontal and vertical faces of a sharp jump at angle $\theta$ injects a per-arc-length diffusive flux $\frac{1}{2}(|\cos\theta| + |\sin\theta|)\Delta u$, which is $1.31\times$ to $\sqrt{2}\times$ larger across $\theta \in [112.5^\circ, 135^\circ]$ than the tight Euclidean normal dissipation $\frac{1}{2}\alpha_n \Delta u = \frac{1}{2}\Delta u$ on shock-aligned triangle edges.
-\end{enumerate}
+On unstructured triangles, the failure is broader: only first-order upwind and ENO2 keep the upper-left rarefaction band open, whereas TVD-BJ, ENO3, WENO3-Z, and CWENO5-Z all pinch off into a direct shock.
 
-\begin{remark}[Remediation paths]
-Restoring Kru\v{z}kov entropy convergence on nonconvex conservation laws without degrading smooth fifth-order accuracy requires either an explicit entropy-residual monitor---such as the entropy viscosity method of Guermond, Pasquetti, and Popov~\cite{Guermond2011} or a local monotone subcell fallback triggered where a convex entropy pair $\eta(u) = \frac{1}{2}u^2$ violates its discrete inequality---or a nonconvex-aware Godunov flux constructed over the concave/convex hull of $f_{\mathbf{n}}$.
-\end{remark}
+\subsection{Cause of the Entropy Failure}
+
+Along outward radial normal $\mathbf{n}(\theta) = (\cos\theta,\sin\theta)^T$, the projected flux is $f_{\mathbf{n}}(u) = \sin(u+\theta)$. For a direct shock $u_{\mathrm{in}} = \tfrac{7\pi}{2} \to u_{\mathrm{out}} = \tfrac{\pi}{4}$, the Rankine--Hugoniot speed is
+\[
+s_{\mathrm{direct}}(\theta) = \frac{f_{\mathbf{n}}(u_{\mathrm{in}}) - f_{\mathbf{n}}(u_{\mathrm{out}})}{u_{\mathrm{in}} - u_{\mathrm{out}}} = \frac{-\cos\theta - \sin(\theta + \pi/4)}{13\pi/4}.
+\]
+Across $\theta \in (53.9^\circ, 171.1^\circ)$, this direct shock satisfies the strict Lax shock inequality $f_{\mathbf{n}}'(u_{\mathrm{in}}) > s_{\mathrm{direct}}(\theta) > f_{\mathbf{n}}'(u_{\mathrm{out}})$ (peaking at $\theta = 112.5^\circ$, where $s_{\mathrm{direct}} = 0$ and $f_{\mathbf{n}}' = \pm 0.924$), making it locally compressive. However, because $f_{\mathbf{n}}$ is nonconvex and bulges strictly above the direct chord (by $+0.676$ at $\theta = 135^\circ$), it violates Oleinik's E-condition~\cite{Oleinik1959}; the unique Kru\v{z}kov solution follows the upper concave envelope (an inner sonic shock, rarefaction fan, and outer sonic shock).
+
+Because the Rusanov flux~\eqref{eq:rusanov} only evaluates $\mathbf{f}$ at the endpoint traces $(u_L, u_R)$, it never detects the interior flux peak $+1$. Monotone first-order dissipation populates intermediate states $u \in (4.5, 6.5)$ immediately at $t = 0^+$, nucleating the rarefaction, whereas sharp reconstructions pull traces back to $(7\pi/2, \pi/4)$ and lock onto the compressive direct shock. Three discretization features explain why more unstructured schemes fail:
+\begin{itemize}
+  \item \emph{Minmod / ENO2 vs.\ Barth--Jespersen:} 1D Minmod and unstructured ENO2's minimum-norm simplex pairs flatten slopes on plateau cells adjacent to the jump, supplying enough viscosity to open the rarefaction; vertex-ring Barth--Jespersen sees both plateaus in $\mathcal{S}_c$, leaving transitional cells nearly unlimited.
+  \item \emph{Directional $\mathbb{P}_2$ sectors:} Unstructured ENO3, WENO3-Z, and CWENO5-Z all select one-sided $60^\circ$ quadratic sectors delivering sharp plateau traces $(7\pi/2, \pi/4)$ along any shock angle $\theta$.
+  \item \emph{Cartesian $\ell^1$ vs.\ unstructured $\ell^2$ dissipation:} Global 1D Rusanov on Cartesian squares injects $\frac{1}{2}(|\cos\theta|+|\sin\theta|)\Delta u$ across oblique jumps---up to $\sqrt{2}\times$ larger than the normal dissipation $\frac{1}{2}\Delta u$ on shock-aligned triangle edges.
+\end{itemize}
+Restoring Kru\v{z}kov convergence at high order requires either an entropy-residual dissipation monitor (e.g., entropy viscosity~\cite{Guermond2011}) or a nonconvex hull-based numerical flux.
 
 \FloatBarrier
 
@@ -1473,17 +848,21 @@ Restoring Kru\v{z}kov entropy convergence on nonconvex conservation laws without
 \label{sec:p4}
 %======================================================================
 
-On $\Omega = (0,1)^2$, we advect an off-center Gaussian-modulated cosine wave packet ($\sigma = 0.06$, $k = 6\pi$, centered at $(0.5, 0.70)$) through one full $360^\circ$ counter-clockwise solid-body rotation ($T = 1.0$, $\mathrm{CFL} = 0.45$):
+\subsection*{Problem Setup}
+
+On $\Omega = (0,1)^2$ and $t \in [0, 1]$, we advect a smooth Gaussian-modulated cosine wave packet ($\sigma = 0.06$, $k = 6\pi$) through one full $360^\circ$ counter-clockwise rotation:
 \begin{equation}
 \label{eq:p4}
-\begin{gathered}
-\frac{\partial u}{\partial t} + \frac{\partial}{\partial x}\bigl(-2\pi(y-\tfrac{1}{2})u\bigr) + \frac{\partial}{\partial y}\bigl(2\pi(x-\tfrac{1}{2})u\bigr) = 0, \\
-u_0(x,y) = \exp\!\left(-\frac{(x-0.5)^2 + (y-0.70)^2}{2\sigma^2}\right)\cos\!\bigl(6\pi(x-0.5)\bigr),
-\end{gathered}
+\begin{cases}
+\partial_t u + \partial_x\bigl(-2\pi(y-\tfrac{1}{2})u\bigr) + \partial_y\bigl(2\pi(x-\tfrac{1}{2})u\bigr) = 0 & \text{in } \Omega \times (0,1), \\
+u(x,y,0) = u_0(x,y) = \exp\!\left(-\dfrac{(x-0.5)^2 + (y-0.70)^2}{2\sigma^2}\right)\cos\!\bigl(6\pi(x-0.5)\bigr) & \text{in } \Omega,
+\end{cases}
 \end{equation}
-with exact back-rotated Dirichlet boundary conditions and $u_{\mathrm{exact}}(x,y,T) = u_0(x,y)$. Because $u_0 \in C^\infty$ combines multiple smooth extrema with steep gradients, this benchmark isolates asymptotic spatial accuracy, amplitude retention, and work--precision efficiency under unified RK5.
+with exact back-rotated Dirichlet boundary conditions, $\mathrm{CFL} = 0.45$, and exact solution $u(x,y,1) = u_0(x,y)$. Initial cell averages use $5\times 5$ Gauss--Legendre (structured) and 16-point degree-8 Dunavant quadrature (unstructured). Because $u_0 \in C^\infty$ has oscillatory smooth extrema, TVD uses MC (structured) and the smooth Venkatakrishnan limiter (unstructured). Beyond $L^1, L^2, L^\infty$ errors, we track peak retention $R_{\mathrm{peak}} = \max_c \bar{u}_c(T) / \max_c \bar{u}_c(0)$ and $L^2$-norm retention $R_{L^2} = \|u(T)\|_{L^2}/\|u_0\|_{L^2}$.
 
 \subsection{Structured Cartesian Results}
+
+We compute on $N \times N$ grids with $N \in \{40, 80, 160, 320\}$ (Figure~\ref{fig:p4_struct_fields}, Table~\ref{tab:p4_struct}).
 
 \begin{figure}[tbp]
 \centering
@@ -1512,7 +891,7 @@ with exact back-rotated Dirichlet boundary conditions and $u_{\mathrm{exact}}(x,
     \end{scope}
   }
   \begin{scope}[shift={(14.20,0.65)}]
-    \node[anchor=south west, inner sep=0pt] at (0,0) {\includegraphics[width=0.30cm, height=7.6cm]{cbar_rot_v.png}};
+    \node[anchor=south west, inner sep=0pt] at (0,0) {\includegraphics[width=0.30cm, height=7.6cm]{cbar_paraview_v.png}};
     \draw[black, thin] (0,0) rectangle (0.30,7.6);
     \foreach \val/\frac in {-0.12/0.0, 0.00/0.107, 0.25/0.330, 0.50/0.554, 0.75/0.777, 1.00/1.0} {
       \draw[black, thin] (0.30,\frac*7.6) -- (0.39,\frac*7.6) node[right, font=\scriptsize] {\val};
@@ -1520,161 +899,56 @@ with exact back-rotated Dirichlet boundary conditions and $u_{\mathrm{exact}}(x,
     \node[above, font=\scriptsize] at (0.15,7.7) {$u$};
   \end{scope}
 \end{tikzpicture}
-\caption{Problem~4 structured smooth rotation zoomed on $[0.25,0.75]\times[0.45,0.95]$ at $T=1.0$ ($320^2$, shared $[-0.12, 1.00]$ color scale).}
+\caption{Problem~4 structured smooth rotation zoomed on $[0.25,0.75]\times[0.45,0.95]$ at $T=1.0$ ($320^2$, shared $[-0.12, 1.00]$ scale).}
 \label{fig:p4_struct_fields}
 \end{figure}
 
-\begin{figure}[tbp]
-\centering
-\begin{tikzpicture}[>=Stealth]
-  \begin{scope}[shift={(0,4.55)}]
-    \def\PW{5.50} \def\PH{4.20}
-    \foreach \yt/\lbl in {0.6378/{$10^{-6}$}, 1.4118/{$10^{-5}$}, 2.1859/{$10^{-4}$}, 2.9599/{$10^{-3}$}, 3.7340/{$10^{-2}$}} {
-      \draw[black!12, thin] (0,\yt) -- (\PW,\yt);
-      \draw[black, thin] (0,\yt) -- (-0.08,\yt) node[left, font=\tiny] {\lbl};
-    }
-    \foreach \xt/\lbl in {0.4814/{$1/320$}, 1.9767/{$1/160$}, 3.4721/{$1/80$}, 4.9674/{$1/40$}} {
-      \draw[black!12, thin] (\xt,0) -- (\xt,\PH);
-      \draw[black, thin] (\xt,0) -- (\xt,-0.08) node[below, font=\tiny] {\lbl};
-    }
-    \draw[dotted, black!60, thick] (0.65,3.26) -- (2.15,3.7275);
-    \node[font=\tiny, black!70] at (1.52,3.38) {$h^2$};
-    \draw[dotted, black!60, thick] plot coordinates {\pTwoSlopeThree};
-    \node[font=\tiny, black!70, below right] at (1.55,2.30) {$h^3$};
-    \draw[dotted, black!60, thick] plot coordinates {\pTwoSlopeFive};
-    \node[font=\tiny, black!70, below right] at (2.05,1.22) {$h^5$};
-
-    \draw[cFirst, thick, mark=*, mark size=1.3pt] plot coordinates {\pTwoConvFirst};
-    \draw[cEnoTwo, thick, dashdotted, mark=o, mark size=1.4pt] plot coordinates {\pTwoConvEnoTwo};
-    \draw[cTvd, thick, densely dashed, mark=triangle*, mark size=1.5pt] plot coordinates {\pTwoConvTvd};
-    \draw[cWenoThree, thick, densely dotted, mark=diamond, mark size=1.5pt] plot coordinates {\pTwoConvWenoThree};
-    \draw[cEnoThree, thick, mark=square*, mark size=1.2pt] plot coordinates {\pTwoConvEnoThree};
-    \draw[cWenoFive, thick, mark=diamond*, mark size=1.6pt] plot coordinates {\pTwoConvWenoFive};
-
-    \draw[black, thin] (0,0) rectangle (\PW,\PH);
-    \node[above, font=\footnotesize] at (0.5*\PW,\PH+0.06) {(a) Structured $L^1$ error convergence};
-    \node[below, font=\scriptsize] at (0.5*\PW,-0.34) {Mesh spacing $h=1/N$};
-    \node[rotate=90, anchor=south, font=\scriptsize] at (-0.82,0.5*\PH) {$L^1$ error};
-  \end{scope}
-
-  \begin{scope}[shift={(7.45,4.55)}]
-    \def\PW{5.50} \def\PH{4.20}
-    \foreach \yt/\lbl in {0.6378/{$10^{-6}$}, 1.4118/{$10^{-5}$}, 2.1859/{$10^{-4}$}, 2.9599/{$10^{-3}$}, 3.7340/{$10^{-2}$}} {
-      \draw[black!12, thin] (0,\yt) -- (\PW,\yt);
-      \draw[black, thin] (0,\yt) -- (-0.08,\yt) node[left, font=\tiny] {\lbl};
-    }
-    \foreach \xt/\lbl in {0.2915/{0.2}, 1.0594/{0.5}, 1.6404/{1}, 2.5611/{3}, 3.5702/{10}, 4.4909/{30}, 5.3130/{80}} {
-      \draw[black!12, thin] (\xt,0) -- (\xt,\PH);
-      \draw[black, thin] (\xt,0) -- (\xt,-0.08) node[below, font=\tiny] {\lbl};
-    }
-    \draw[cFirst, thick, mark=*, mark size=1.3pt] plot coordinates {\pTwoWorkFirst};
-    \draw[cEnoTwo, thick, dashdotted, mark=o, mark size=1.4pt] plot coordinates {\pTwoWorkEnoTwo};
-    \draw[cTvd, thick, densely dashed, mark=triangle*, mark size=1.5pt] plot coordinates {\pTwoWorkTvd};
-    \draw[cWenoThree, thick, densely dotted, mark=diamond, mark size=1.5pt] plot coordinates {\pTwoWorkWenoThree};
-    \draw[cEnoThree, thick, mark=square*, mark size=1.2pt] plot coordinates {\pTwoWorkEnoThree};
-    \draw[cWenoFive, thick, mark=diamond*, mark size=1.6pt] plot coordinates {\pTwoWorkWenoFive};
-
-    \draw[black, thin] (0,0) rectangle (\PW,\PH);
-    \node[above, font=\footnotesize] at (0.5*\PW,\PH+0.06) {(b) Work--precision ($L^1$ vs.\ runtime)};
-    \node[below, font=\scriptsize] at (0.5*\PW,-0.34) {Wall time [s] (4 MPI ranks, RK5)};
-    \node[rotate=90, anchor=south, font=\scriptsize] at (-0.82,0.5*\PH) {$L^1$ error};
-    \node[anchor=south west, fill=white, draw=black!35, thin, inner sep=2.2pt, font=\tiny] at (0.10,0.10) {%
-      \begin{tabular}{@{}ll@{}}
-      \textcolor{cFirst}{\rule[2pt]{7pt}{1.1pt}} First-order &
-      \textcolor{cEnoTwo}{\rule[2pt]{4pt}{1.0pt}\hspace{1pt}\rule[2pt]{1.5pt}{1.0pt}} ENO2 \\
-      \textcolor{cTvd}{\rule[2pt]{3pt}{1.1pt}\hspace{1pt}\rule[2pt]{3pt}{1.1pt}} TVD-MC &
-      \textcolor{cWenoThree}{\rule[2pt]{1.5pt}{1.1pt}\hspace{1pt}\rule[2pt]{1.5pt}{1.1pt}\hspace{1pt}\rule[2pt]{1.5pt}{1.1pt}} WENO3-Z \\
-      \textcolor{cEnoThree}{\rule[2pt]{7pt}{1.1pt}} ENO3 &
-      \textcolor{cWenoFive}{\rule[2pt]{7pt}{1.2pt}} WENO5-Z
-      \end{tabular}};
-  \end{scope}
-
-  \begin{scope}[shift={(0.20,0)}]
-    \def\WW{12.55} \def\HH{2.85}
-    \foreach \xv in {0.25, 0.35, 0.45, 0.50, 0.55, 0.65, 0.75} {
-      \pgfmathsetmacro{\xp}{(\xv-0.25)/0.50*\WW}
-      \draw[black!12, thin] (\xp,0) -- (\xp,\HH);
-      \draw[black, thin] (\xp,0) -- (\xp,-0.08) node[below, font=\tiny] {\xv};
-    }
-    \foreach \uv in {0.0, 0.5, 1.0} {
-      \pgfmathsetmacro{\yp}{(\uv+0.14)/1.20*\HH}
-      \draw[black!12, thin] (0,\yp) -- (\WW,\yp);
-      \draw[black, thin] (0,\yp) -- (-0.08,\yp) node[left, font=\tiny] {\uv};
-    }
-    \begin{scope}
-      \clip (0,0) rectangle (\WW,\HH);
-      \begin{scope}[xscale={\WW/0.50}, yscale={\HH/1.20}, shift={(-0.25,0.14)}]
-        \draw[black, dashed, semithick] plot coordinates {\pTwoSliceExact};
-        \draw[cFirst, thick] plot coordinates {\pTwoSliceEightyFirst};
-        \draw[cEnoTwo, thick, dashdotted] plot coordinates {\pTwoSliceEightyEnoTwo};
-        \draw[cWenoThree, thick, densely dotted] plot coordinates {\pTwoSliceEightyWenoThree};
-        \draw[cTvd, thick, densely dashed] plot coordinates {\pTwoSliceEightyTvd};
-        \draw[cEnoThree, thick] plot coordinates {\pTwoSliceEightyEnoThree};
-        \draw[cWenoFive, thick] plot coordinates {\pTwoSliceEightyWenoFive};
-      \end{scope}
-    \end{scope}
-    \draw[black, thin] (0,0) rectangle (\WW,\HH);
-    \node[above, font=\footnotesize] at (0.5*\WW,\HH+0.06) {(c) Horizontal slice along $y = 0.70$ on the coarse $80\times 80$ grid};
-    \node[below, font=\scriptsize] at (0.5*\WW,-0.34) {Horizontal coordinate $x$};
-    \node[rotate=90, anchor=south, font=\scriptsize] at (-0.64,0.5*\HH) {$u(x,0.70,1)$};
-  \end{scope}
-\end{tikzpicture}
-\caption{Problem~4 structured quantitative evaluation under unified RK5: (a)~$L^1$ convergence; (b)~4-rank work--precision comparison; (c)~coarse-grid ($80^2$) slice at $y=0.70$ (dashed black: exact packet).}
-\label{fig:p4_struct_quant}
-\end{figure}
-
 \begin{table}[tbp]
-\centering\footnotesize\setlength{\tabcolsep}{3.8pt}
-\caption{Problem~4 structured smooth rotation convergence under unified RK5 (4 MPI ranks, $\max_n R_M^n \le 4.94\times 10^{-16}$). Retention ratios $R_{\mathrm{peak}} / R_{L^2}$ are listed at $320^2$.}
+\centering\footnotesize\setlength{\tabcolsep}{3.5pt}
+\caption{Problem~4 structured results on the two finest grids ($\max_n R_M^n \le 4.94\times 10^{-16}$). Retention ratios $R_{\mathrm{peak}} / R_{L^2}$ are at $320^2$; runtimes are informational (4 OpenMPI ranks, Apple M4).}
 \label{tab:p4_struct}
 \begin{tabular}{@{}lrrrrrrrrc@{}}
 \toprule
 Scheme & Grid & $L^1$ & $\mathrm{EOC}_1$ & $L^2$ & $\mathrm{EOC}_2$ & $L^\infty$ & $\mathrm{EOC}_\infty$ & Time [s] & $R_{\mathrm{peak}} / R_{L^2}$ \\
 \midrule
-First-order & $80^2$  & $1.697\times 10^{-2}$ & 0.21 & $6.856\times 10^{-2}$ & 0.12 & $8.185\times 10^{-1}$ & 0.02 & 1.030 & \\
-            & $160^2$ & $1.345\times 10^{-2}$ & 0.34 & $5.831\times 10^{-2}$ & 0.23 & $7.183\times 10^{-1}$ & 0.19 & 3.529 & \\
+First-order & $160^2$ & $1.345\times 10^{-2}$ & 0.34 & $5.831\times 10^{-2}$ & 0.23 & $7.183\times 10^{-1}$ & 0.19 & 3.529 & \\
             & $320^2$ & $9.815\times 10^{-3}$ & 0.45 & $4.488\times 10^{-2}$ & 0.38 & $5.663\times 10^{-1}$ & 0.34 & 18.959 & $0.4456 / 0.6203$ \\
 \midrule
-TVD-MC      & $80^2$  & $3.269\times 10^{-3}$ & 1.44 & $1.679\times 10^{-2}$ & 1.33 & $2.434\times 10^{-1}$ & 1.03 & 0.896 & \\
-            & $160^2$ & $1.116\times 10^{-3}$ & 1.55 & $5.751\times 10^{-3}$ & 1.55 & $8.696\times 10^{-2}$ & 1.48 & 4.311 & \\
+TVD-MC      & $160^2$ & $1.116\times 10^{-3}$ & 1.55 & $5.751\times 10^{-3}$ & 1.55 & $8.696\times 10^{-2}$ & 1.48 & 4.311 & \\
             & $320^2$ & $3.304\times 10^{-4}$ & 1.76 & $1.755\times 10^{-3}$ & 1.71 & $3.232\times 10^{-2}$ & 1.43 & 27.721 & $0.9730 / 0.9980$ \\
 \midrule
-ENO2        & $80^2$  & $7.795\times 10^{-3}$ & 0.77 & $3.757\times 10^{-2}$ & 0.65 & $5.091\times 10^{-1}$ & 0.41 & 0.780 & \\
-            & $160^2$ & $3.037\times 10^{-3}$ & 1.36 & $1.600\times 10^{-2}$ & 1.23 & $2.779\times 10^{-1}$ & 0.87 & 3.628 & \\
+ENO2        & $160^2$ & $3.037\times 10^{-3}$ & 1.36 & $1.600\times 10^{-2}$ & 1.23 & $2.779\times 10^{-1}$ & 0.87 & 3.628 & \\
             & $320^2$ & $9.333\times 10^{-4}$ & 1.70 & $5.587\times 10^{-3}$ & 1.52 & $1.281\times 10^{-1}$ & 1.12 & 20.853 & $0.8730 / 0.9688$ \\
 \midrule
-ENO3        & $80^2$  & $2.092\times 10^{-3}$ & 1.92 & $9.747\times 10^{-3}$ & 1.89 & $1.217\times 10^{-1}$ & 1.82 & 1.035 & \\
-            & $160^2$ & $3.474\times 10^{-4}$ & 2.59 & $1.710\times 10^{-3}$ & 2.51 & $2.182\times 10^{-2}$ & 2.48 & 5.731 & \\
+ENO3        & $160^2$ & $3.474\times 10^{-4}$ & 2.59 & $1.710\times 10^{-3}$ & 2.51 & $2.182\times 10^{-2}$ & 2.48 & 5.731 & \\
             & $320^2$ & $6.088\times 10^{-5}$ & 2.51 & $3.094\times 10^{-4}$ & 2.47 & $4.431\times 10^{-3}$ & 2.30 & 36.319 & $0.9972 / 0.9986$ \\
 \midrule
-WENO3-Z     & $80^2$  & $4.510\times 10^{-3}$ & 1.29 & $2.444\times 10^{-2}$ & 1.02 & $3.694\times 10^{-1}$ & 0.63 & 1.049 & \\
-            & $160^2$ & $9.088\times 10^{-4}$ & 2.31 & $6.775\times 10^{-3}$ & 1.85 & $1.441\times 10^{-1}$ & 1.36 & 5.699 & \\
+WENO3-Z     & $160^2$ & $9.088\times 10^{-4}$ & 2.31 & $6.775\times 10^{-3}$ & 1.85 & $1.441\times 10^{-1}$ & 1.36 & 5.699 & \\
             & $320^2$ & $1.306\times 10^{-4}$ & 2.80 & $1.367\times 10^{-3}$ & 2.31 & $4.239\times 10^{-2}$ & 1.76 & 36.808 & $0.9584 / 0.9979$ \\
 \midrule
-WENO5-Z     & $80^2$  & $3.149\times 10^{-4}$ & 3.35 & $1.425\times 10^{-3}$ & 3.32 & $1.747\times 10^{-2}$ & 3.25 & 1.566 & \\
-            & $160^2$ & $1.515\times 10^{-5}$ & 4.38 & $7.893\times 10^{-5}$ & 4.17 & $1.234\times 10^{-3}$ & 3.82 & 9.716 & \\
+WENO5-Z     & $160^2$ & $1.515\times 10^{-5}$ & 4.38 & $7.893\times 10^{-5}$ & 4.17 & $1.234\times 10^{-3}$ & 3.82 & 9.716 & \\
             & $320^2$ & $2.581\times 10^{-7}$ & 5.88 & $1.300\times 10^{-6}$ & 5.92 & $1.908\times 10^{-5}$ & 6.02 & 67.017 & $0.99999 / 1.00000$ \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-Figures~\ref{fig:p4_struct_fields}--\ref{fig:p4_struct_quant} and Table~\ref{tab:p4_struct} demonstrate the decisive work--precision advantage of fifth-order reconstruction on smooth oscillatory transport. On the $80\times 80$ grid (Figure~\ref{fig:p4_struct_quant}c), first-order upwind retains only $17.7\%$ of the peak amplitude and TVD-MC clips the crest to $75.9\%$, whereas WENO5-Z already retains $99.1\%$. At $320^2$, ENO3 ($L^\infty = 4.43\times 10^{-3}$) outperforms WENO3-Z ($4.24\times 10^{-2}$) because every ENO3 stencil is quadratic rather than a blend of linear sub-stencils. In work--precision terms (Figure~\ref{fig:p4_struct_quant}b), $80^2$ WENO5-Z ($L^1 = 3.15\times 10^{-4}$ in $1.57\,\text{s}$) beats $320^2$ TVD-MC ($3.30\times 10^{-4}$ in $27.72\,\text{s}$) in $17.7\times$ less time, and $160^2$ WENO5-Z ($1.52\times 10^{-5}$ in $9.72\,\text{s}$) improves upon $320^2$ ENO3 ($6.09\times 10^{-5}$ in $36.32\,\text{s}$) by $4\times$ in $3.7\times$ less time.
+On smooth oscillatory transport, higher-order accuracy dominates both precision and efficiency: first-order upwind loses over half the peak amplitude even at $320^2$, whereas WENO5-Z reaches $L^1 = 2.58\times 10^{-7}$ ($R_{\mathrm{peak}} = 0.99999$). Even on the coarse $80^2$ grid, WENO5-Z ($L^1 = 3.15\times 10^{-4}$ in $1.57\,\text{s}$) beats $320^2$ TVD-MC ($3.30\times 10^{-4}$ in $27.72\,\text{s}$) in $17.7\times$ less time.
 
 \subsection{Unstructured Triangular Results}
 
-On triangles,~\eqref{eq:p4} is solved on a nested hierarchy refined from a $14\times 14$ smoothed base mesh across $r = 0, 1, 2, 3$ ($392$, $1{,}568$, $6{,}272$, and $25{,}088$ triangles, matching the $40^2$--$160^2$ Cartesian DOF counts), with smooth Venkatakrishnan limiting for TVD (TVD-VK).
+We use raw perturbed meshes built from a $14\times 14$ base lattice across $r \in \{0,1,2,3\}$ ($392$, $1{,}568$, $6{,}272$, and $25{,}088$ triangles, $q_{\min} \ge 0.180$, $\mathrm{AR}_{\max} = 12.7$; Figure~\ref{fig:p4_unstruct_fields}, Table~\ref{tab:p4_unstruct}).
 
-\begin{figure}[tbp]
+\begin{figure}[htbp]
 \centering
 \begin{tikzpicture}
   \def\W{4.15}
   \foreach \sc/\ttl/\px/\py in {
-    first/{First-order ($R_{\text{peak}}=0.341$)}/0/4.95,
-    tvd/{TVD-VK ($R_{\text{peak}}=0.841$)}/4.80/4.95,
-    eno2/{ENO2 ($R_{\text{peak}}=0.772$)}/9.60/4.95,
-    eno3/{ENO3 ($R_{\text{peak}}=0.968$)}/0/0,
-    weno3/{WENO3-Z ($R_{\text{peak}}=0.971$)}/4.80/0,
-    weno5/{CWENO5-Z ($R_{\text{peak}}=0.9991$)}/9.60/0%
+    first/{First-order ($R_{\text{peak}}=0.302$)}/0/4.95,
+    tvd/{TVD-VK ($R_{\text{peak}}=0.741$)}/4.80/4.95,
+    eno2/{ENO2 ($R_{\text{peak}}=0.757$)}/9.60/4.95,
+    eno3/{ENO3 ($R_{\text{peak}}=0.965$)}/0/0,
+    weno3/{WENO3-Z ($R_{\text{peak}}=0.968$)}/4.80/0,
+    weno5/{CWENO5-Z ($R_{\text{peak}}=0.9990$)}/9.60/0%
   } {
     \begin{scope}[shift={(\px,\py)}]
       \node[anchor=south west, inner sep=0pt] at (0,0) {\includegraphics[width=\W cm, height=\W cm]{p4_rot_\sc.png}};
@@ -1691,7 +965,7 @@ On triangles,~\eqref{eq:p4} is solved on a nested hierarchy refined from a $14\t
     \end{scope}
   }
   \begin{scope}[shift={(14.20,0.65)}]
-    \node[anchor=south west, inner sep=0pt] at (0,0) {\includegraphics[width=0.30cm, height=7.6cm]{cbar_rot_v.png}};
+    \node[anchor=south west, inner sep=0pt] at (0,0) {\includegraphics[width=0.30cm, height=7.6cm]{cbar_paraview_v.png}};
     \draw[black, thin] (0,0) rectangle (0.30,7.6);
     \foreach \val/\frac in {-0.12/0.0, 0.00/0.107, 0.25/0.330, 0.50/0.554, 0.75/0.777, 1.00/1.0} {
       \draw[black, thin] (0.30,\frac*7.6) -- (0.39,\frac*7.6) node[right, font=\scriptsize] {\val};
@@ -1699,166 +973,58 @@ On triangles,~\eqref{eq:p4} is solved on a nested hierarchy refined from a $14\t
     \node[above, font=\scriptsize] at (0.15,7.7) {$u$};
   \end{scope}
 \end{tikzpicture}
-\caption{Problem~4 unstructured smooth solid-body rotation on $[0.25,0.75]\times[0.45,0.95]$ at $T=1.0$ ($25{,}088$ nested Delaunay triangles, same $[-0.12, 1.00]$ scale as Figure~\ref{fig:p4_struct_fields}).}
+\caption{Problem~4 unstructured smooth rotation zoomed on $[0.25,0.75]\times[0.45,0.95]$ at $T=1.0$ ($25{,}088$ raw perturbed triangles, $q_{\min}=0.181$, shared $[-0.12, 1.00]$ scale).}
 \label{fig:p4_unstruct_fields}
 \end{figure}
 
-\begin{figure}[tbp]
-\centering
-\begin{tikzpicture}[>=Stealth]
-  \begin{scope}[shift={(0,4.55)}]
-    \def\PW{5.50} \def\PH{4.20}
-    \foreach \yt/\lbl in {0.1750/{$10^{-5}$}, 1.3417/{$10^{-4}$}, 2.5083/{$10^{-3}$}, 3.6750/{$10^{-2}$}} {
-      \draw[black!12, thin] (0,\yt) -- (\PW,\yt);
-      \draw[black, thin] (0,\yt) -- (-0.08,\yt) node[left, font=\tiny] {\lbl};
-    }
-    \foreach \xt/\lbl in {0.6934/{0.013}, 2.0732/{0.025}, 3.4529/{0.051}, 4.8326/{0.101}} {
-      \draw[black!12, thin] (\xt,0) -- (\xt,\PH);
-      \draw[black, thin] (\xt,0) -- (\xt,-0.08) node[below, font=\tiny] {\lbl};
-    }
-    \begin{scope}
-      \clip (0,0) rectangle (\PW,\PH);
-      \draw[dotted, black!60, thick] plot coordinates {\pFourRotSlopeTwo};
-      \draw[dotted, black!60, thick] plot coordinates {\pFourRotSlopeThree};
-      \draw[dotted, black!60, thick] plot coordinates {\pFourRotSlopeFive};
-    \end{scope}
-    \node[font=\tiny, black!70, above left] at (1.55,3.40) {$h^2$};
-    \node[font=\tiny, black!70] at (1.30,2.15) {$h^3$};
-    \node[font=\tiny, black!70, below right] at (1.90,1.15) {$h^5$};
-
-    \draw[cFirst, thick, mark=*, mark size=1.3pt] plot coordinates {\pFourRotConvFirst};
-    \draw[cEnoTwo, thick, dashdotted, mark=o, mark size=1.4pt] plot coordinates {\pFourRotConvEnoTwo};
-    \draw[cTvd, thick, densely dashed, mark=triangle*, mark size=1.5pt] plot coordinates {\pFourRotConvTvd};
-    \draw[cEnoThree, thick, mark=square*, mark size=1.2pt] plot coordinates {\pFourRotConvEnoThree};
-    \draw[cWenoThree, thick, densely dotted, mark=diamond, mark size=1.5pt] plot coordinates {\pFourRotConvWenoThree};
-    \draw[cWenoFive, thick, mark=diamond*, mark size=1.6pt] plot coordinates {\pFourRotConvWenoFive};
-
-    \draw[black, thin] (0,0) rectangle (\PW,\PH);
-    \node[above, font=\footnotesize] at (0.5*\PW,\PH+0.06) {(a) Unstructured $L^1$ error convergence};
-    \node[below, font=\scriptsize] at (0.5*\PW,-0.34) {Max triangle diameter $h_{\mathrm{diam}}$};
-    \node[rotate=90, anchor=south, font=\scriptsize] at (-0.82,0.5*\PH) {$L^1$ error};
-  \end{scope}
-
-  \begin{scope}[shift={(7.45,4.55)}]
-    \def\PW{5.50} \def\PH{4.20}
-    \foreach \yt/\lbl in {0.1750/{$10^{-5}$}, 1.3417/{$10^{-4}$}, 2.5083/{$10^{-3}$}, 3.6750/{$10^{-2}$}} {
-      \draw[black!12, thin] (0,\yt) -- (\PW,\yt);
-      \draw[black, thin] (0,\yt) -- (-0.08,\yt) node[left, font=\tiny] {\lbl};
-    }
-    \foreach \xt/\lbl in {0.1782/{0.01}, 1.3661/{0.1}, 2.5540/{1}, 3.7419/{10}, 4.9298/{100}} {
-      \draw[black!12, thin] (\xt,0) -- (\xt,\PH);
-      \draw[black, thin] (\xt,0) -- (\xt,-0.08) node[below, font=\tiny] {\lbl};
-    }
-    \draw[cFirst, thick, mark=*, mark size=1.3pt] plot coordinates {\pFourRotWorkFirst};
-    \draw[cEnoTwo, thick, dashdotted, mark=o, mark size=1.4pt] plot coordinates {\pFourRotWorkEnoTwo};
-    \draw[cTvd, thick, densely dashed, mark=triangle*, mark size=1.5pt] plot coordinates {\pFourRotWorkTvd};
-    \draw[cEnoThree, thick, mark=square*, mark size=1.2pt] plot coordinates {\pFourRotWorkEnoThree};
-    \draw[cWenoThree, thick, densely dotted, mark=diamond, mark size=1.5pt] plot coordinates {\pFourRotWorkWenoThree};
-    \draw[cWenoFive, thick, mark=diamond*, mark size=1.6pt] plot coordinates {\pFourRotWorkWenoFive};
-
-    \draw[black, thin] (0,0) rectangle (\PW,\PH);
-    \node[above, font=\footnotesize] at (0.5*\PW,\PH+0.06) {(b) Work--precision ($L^1$ vs.\ runtime)};
-    \node[below, font=\scriptsize] at (0.5*\PW,-0.34) {Wall time [s] (4 MPI ranks, RK5)};
-    \node[rotate=90, anchor=south, font=\scriptsize] at (-0.82,0.5*\PH) {$L^1$ error};
-    \node[anchor=south west, fill=white, draw=black!35, thin, inner sep=2.2pt, font=\tiny] at (0.10,0.10) {%
-      \begin{tabular}{@{}ll@{}}
-      \textcolor{cFirst}{\rule[2pt]{7pt}{1.1pt}} First-order &
-      \textcolor{cEnoTwo}{\rule[2pt]{4pt}{1.0pt}\hspace{1pt}\rule[2pt]{1.5pt}{1.0pt}} ENO2 \\
-      \textcolor{cTvd}{\rule[2pt]{3pt}{1.1pt}\hspace{1pt}\rule[2pt]{3pt}{1.1pt}} TVD-VK &
-      \textcolor{cWenoThree}{\rule[2pt]{1.5pt}{1.1pt}\hspace{1pt}\rule[2pt]{1.5pt}{1.1pt}\hspace{1pt}\rule[2pt]{1.5pt}{1.1pt}} WENO3-Z \\
-      \textcolor{cEnoThree}{\rule[2pt]{7pt}{1.1pt}} ENO3 &
-      \textcolor{cWenoFive}{\rule[2pt]{7pt}{1.2pt}} CWENO5-Z
-      \end{tabular}};
-  \end{scope}
-
-  \begin{scope}[shift={(0.20,0)}]
-    \def\WW{12.55} \def\HH{2.85}
-    \foreach \xv in {0.25, 0.35, 0.45, 0.50, 0.55, 0.65, 0.75} {
-      \pgfmathsetmacro{\xp}{(\xv-0.25)/0.50*\WW}
-      \draw[black!12, thin] (\xp,0) -- (\xp,\HH);
-      \draw[black, thin] (\xp,0) -- (\xp,-0.08) node[below, font=\tiny] {\xv};
-    }
-    \foreach \uv in {0.0, 0.5, 1.0} {
-      \pgfmathsetmacro{\yp}{(\uv+0.14)/1.20*\HH}
-      \draw[black!12, thin] (0,\yp) -- (\WW,\yp);
-      \draw[black, thin] (0,\yp) -- (-0.08,\yp) node[left, font=\tiny] {\uv};
-    }
-    \begin{scope}
-      \clip (0,0) rectangle (\WW,\HH);
-      \begin{scope}[xscale={\WW/0.50}, yscale={\HH/1.20}, shift={(-0.25,0.14)}]
-        \draw[black, dashed, semithick] plot coordinates {\pFourRotSliceExact};
-        \draw[cFirst, thick] plot coordinates {\pFourRotSliceFirst};
-        \draw[cEnoTwo, thick, dashdotted] plot coordinates {\pFourRotSliceEnoTwo};
-        \draw[cTvd, thick, densely dashed] plot coordinates {\pFourRotSliceTvd};
-        \draw[cEnoThree, thick] plot coordinates {\pFourRotSliceEnoThree};
-        \draw[cWenoThree, thick, densely dotted] plot coordinates {\pFourRotSliceWenoThree};
-        \draw[cWenoFive, thick] plot coordinates {\pFourRotSliceWenoFive};
-      \end{scope}
-    \end{scope}
-    \draw[black, thin] (0,0) rectangle (\WW,\HH);
-    \node[above, font=\footnotesize] at (0.5*\WW,\HH+0.06) {(c) Wave-packet slice along $y = 0.70$ at $r = 2$ ($6{,}272$ triangles $\approx 80^2$ cells)};
-    \node[below, font=\scriptsize] at (0.5*\WW,-0.34) {Horizontal coordinate $x$};
-    \node[rotate=90, anchor=south, font=\scriptsize] at (-0.64,0.5*\HH) {$u(x,0.70,1)$};
-  \end{scope}
-\end{tikzpicture}
-\caption{Problem~4 unstructured quantitative results on nested Delaunay triangles: (a)~$L^1$ convergence; (b)~4-rank work--precision comparison; (c)~$6{,}272$-triangle slice at $y = 0.70$ directly comparable to Figure~\ref{fig:p4_struct_quant}c.}
-\label{fig:p4_unstruct_quant}
-\end{figure}
-
 \begin{table}[tbp]
-\centering\footnotesize\setlength{\tabcolsep}{2.9pt}
-\caption{Problem~4 unstructured smooth rotation under unified RK5 (4 MPI ranks, $\max_n R_M^n \le 1.50\times 10^{-16}$). Retention ratios $R_{\mathrm{peak}}/R_{L^2}$ are evaluated at $25{,}088$ triangles.}
+\centering\footnotesize\setlength{\tabcolsep}{3.3pt}
+\caption{Problem~4 unstructured results on the two finest raw perturbed meshes ($\max_n R_M^n \le 1.76\times 10^{-16}$). Retention ratios $R_{\mathrm{peak}} / R_{L^2}$ are at $25{,}088$ triangles; runtimes are informational (4 OpenMPI ranks, Apple M4).}
 \label{tab:p4_unstruct}
 \begin{tabular}{@{}lrrrrrrrrc@{}}
 \toprule
 Scheme & Cells & $L^1$ & $\mathrm{EOC}_1$ & $L^2$ & $\mathrm{EOC}_2$ & $L^\infty$ & $\mathrm{EOC}_\infty$ & Time [s] & $R_{\mathrm{peak}} / R_{L^2}$ \\
 \midrule
-First-order & $6{,}272$  & $1.590\times 10^{-2}$ & 0.25 & $6.546\times 10^{-2}$ & 0.15 & $7.882\times 10^{-1}$ & 0.08 & 0.202 & \\
-            & $25{,}088$ & $1.231\times 10^{-2}$ & 0.37 & $5.437\times 10^{-2}$ & 0.27 & $6.709\times 10^{-1}$ & 0.23 & 2.206 & $0.3406 / 0.5349$ \\
+First-order & $6{,}272$  & $1.676\times 10^{-2}$ & 0.22 & $6.760\times 10^{-2}$ & 0.13 & $8.266\times 10^{-1}$ & 0.00 & 0.851    & \\
+            & $25{,}088$ & $1.319\times 10^{-2}$ & 0.35 & $5.740\times 10^{-2}$ & 0.24 & $7.127\times 10^{-1}$ & 0.21 & 11.878   & $0.3021 / 0.4998$ \\
 \midrule
-TVD-VK      & $6{,}272$  & $5.368\times 10^{-3}$ & 1.13 & $2.605\times 10^{-2}$ & 0.96 & $3.709\times 10^{-1}$ & 0.71 & 1.629 & \\
-            & $25{,}088$ & $1.570\times 10^{-3}$ & 1.77 & $8.321\times 10^{-3}$ & 1.65 & $1.593\times 10^{-1}$ & 1.22 & 16.214 & $0.8409 / 0.9565$ \\
+TVD-VK      & $6{,}272$  & $7.498\times 10^{-3}$ & 0.85 & $3.537\times 10^{-2}$ & 0.69 & $4.775\times 10^{-1}$ & 0.45 & 7.919    & \\
+            & $25{,}088$ & $3.190\times 10^{-3}$ & 1.23 & $1.610\times 10^{-2}$ & 1.14 & $2.603\times 10^{-1}$ & 0.88 & 102.875  & $0.7408 / 0.8769$ \\
 \midrule
-ENO2        & $6{,}272$  & $6.072\times 10^{-3}$ & 1.07 & $3.175\times 10^{-2}$ & 0.85 & $4.731\times 10^{-1}$ & 0.55 & 1.762 & \\
-            & $25{,}088$ & $1.696\times 10^{-3}$ & 1.84 & $1.066\times 10^{-2}$ & 1.57 & $2.280\times 10^{-1}$ & 1.05 & 21.742 & $0.7716 / 0.9430$ \\
+ENO2        & $6{,}272$  & $6.873\times 10^{-3}$ & 0.90 & $3.408\times 10^{-2}$ & 0.74 & $4.883\times 10^{-1}$ & 0.46 & 8.273    & \\
+            & $25{,}088$ & $2.177\times 10^{-3}$ & 1.66 & $1.276\times 10^{-2}$ & 1.42 & $2.452\times 10^{-1}$ & 0.99 & 131.862  & $0.7571 / 0.9196$ \\
 \midrule
-ENO3        & $6{,}272$  & $2.641\times 10^{-3}$ & 1.64 & $1.281\times 10^{-2}$ & 1.58 & $1.703\times 10^{-1}$ & 1.43 & 12.326 & \\
-            & $25{,}088$ & $4.715\times 10^{-4}$ & 2.49 & $2.369\times 10^{-3}$ & 2.43 & $3.266\times 10^{-2}$ & 2.38 & 98.047 & $0.9677 / 0.9874$ \\
+ENO3        & $6{,}272$  & $2.669\times 10^{-3}$ & 1.68 & $1.312\times 10^{-2}$ & 1.61 & $1.783\times 10^{-1}$ & 1.38 & 47.877   & \\
+            & $25{,}088$ & $4.986\times 10^{-4}$ & 2.42 & $2.506\times 10^{-3}$ & 2.39 & $3.580\times 10^{-2}$ & 2.32 & 546.924  & $0.9649 / 0.9866$ \\
 \midrule
-WENO3-Z     & $6{,}272$  & $2.288\times 10^{-3}$ & 1.81 & $1.129\times 10^{-2}$ & 1.74 & $1.582\times 10^{-1}$ & 1.52 & 10.795 & \\
-            & $25{,}088$ & $4.255\times 10^{-4}$ & 2.43 & $2.146\times 10^{-3}$ & 2.39 & $2.972\times 10^{-2}$ & 2.41 & 97.806 & $0.9706 / 0.9886$ \\
+WENO3-Z     & $6{,}272$  & $2.256\times 10^{-3}$ & 1.90 & $1.144\times 10^{-2}$ & 1.78 & $1.644\times 10^{-1}$ & 1.49 & 46.839   & \\
+            & $25{,}088$ & $4.413\times 10^{-4}$ & 2.35 & $2.233\times 10^{-3}$ & 2.36 & $3.214\times 10^{-2}$ & 2.36 & 528.246  & $0.9685 / 0.9880$ \\
 \midrule
-CWENO5-Z    & $1{,}568$  & $5.066\times 10^{-3}$ & 1.35 & $2.294\times 10^{-2}$ & 1.23 & $2.936\times 10^{-1}$ & 0.81 & 3.019 & \\
-            & $6{,}272$  & $4.499\times 10^{-4}$ & 3.49 & $2.202\times 10^{-3}$ & 3.38 & $2.885\times 10^{-2}$ & 3.35 & 26.432 & \\
-            & $25{,}088$ & $1.319\times 10^{-5}$ & 5.09 & $6.892\times 10^{-5}$ & 5.00 & $9.359\times 10^{-4}$ & 4.95 & 207.473 & $0.99908 / 0.99979$ \\
+CWENO5-Z    & $6{,}272$  & $6.845\times 10^{-4}$ & 3.26 & $3.069\times 10^{-3}$ & 3.27 & $3.641\times 10^{-2}$ & 3.32 & 93.370   & \\
+            & $25{,}088$ & $2.686\times 10^{-5}$ & 4.67 & $2.485\times 10^{-4}$ & 3.63 & $7.171\times 10^{-3}$ & 2.34 & 1032.924 & $0.9990 / 0.9997$ \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-Comparing Tables~\ref{tab:p4_struct} and~\ref{tab:p4_unstruct} at equal degrees of freedom ($\approx 25{,}000$ cells: $25{,}088$ triangles vs.\ $160^2 = 25{,}600$ squares), multidimensional $P^4$ CWENO5-Z reaches $L^1 = 1.32\times 10^{-5}$ with clean fifth-order convergence in all three norms ($\mathrm{EOC}_1 = 5.09$, $\mathrm{EOC}_2 = 5.00$, $\mathrm{EOC}_\infty = 4.95$), slightly below Cartesian $160^2$ WENO5-Z ($1.52\times 10^{-5}$). Unstructured $P^2$ WENO3-Z ($4.26\times 10^{-4}$) also halves the error of structured $160^2$ WENO3-Z ($9.09\times 10^{-4}$) because its candidates are genuine quadratic polynomials. On the unstructured work--precision curve (Figure~\ref{fig:p4_unstruct_quant}b), $6{,}272$-triangle CWENO5-Z ($4.50\times 10^{-4}$ in $26.4\,\text{s}$) outperforms $25{,}088$-triangle ENO3 ($4.72\times 10^{-4}$ in $98.0\,\text{s}$) in $3.7\times$ less runtime.
-
-\FloatBarrier
+On the raw irregular triangles, first-order upwind completely erases both negative side lobes and reduces the peak to $30.2\%$. In contrast, $\mathbb{P}_4$ CWENO5-Z preserves $99.90\%$ of the peak height and cuts $L^1$ error by $491\times$ relative to first order ($\mathrm{EOC}_1 = 4.67$). Already at $6{,}272$ cells ($93.4\,\text{s}$), CWENO5-Z ($L^1 = 6.85\times 10^{-4}$) beats $25{,}088$-cell TVD-VK ($3.19\times 10^{-3}$ in $102.9\,\text{s}$) and ENO2 ($2.18\times 10^{-3}$ in $131.9\,\text{s}$) in less runtime.
 
 %======================================================================
-\section{Summary and Conclusions}
+\section{Conclusion}
 \label{sec:conclusion}
 %======================================================================
 
-Evaluating six finite volume discretizations from first to fifth order across both structured Cartesian grids and unstructured Delaunay triangulations under a common fifth-order RK5 integrator highlights four main conclusions:
+We implemented and tested six finite volume schemes of orders one through five---first-order upwind/Rusanov, TVD, ENO2, ENO3, WENO3-Z, and WENO5-Z ($\mathbb{P}_4$ CWENO5-Z on triangles)---under a unified explicit RK5 time-stepping framework on both structured Cartesian grids and perturbed unstructured triangular meshes. Discrete mass conservation holds to floating-point roundoff on all runs.
 
-\begin{enumerate}
-  \item \emph{Linear contact discontinuities (Problems~1 and~2):} Both mesh families follow the theoretical $h^{p/(p+1)}$ $L^1$ scaling, with structured tube transport matching $\{0.50, 0.67, 0.75, 0.83\}$ almost exactly at zero cross-stream leakage. On oblique $45^\circ$ transport, isotropic first-order triangles outperform Cartesian squares at equal DOF count by avoiding worst-case grid misalignment; across all discontinuous tests, fifth-order WENO5-Z / CWENO5-Z delivers the narrowest fronts, smallest errors, and strongest resilience against irregular-mesh skewness.
-  \item \emph{Nonconvex entropy stability (Problem~3):} Because the KPP projected flux $f_{\mathbf{n}}(u)=\sin(u+\theta)$ supports a strictly Lax-compressive yet Oleinik/Kru\v{z}kov-inadmissible direct shock across $\theta \in (53.9^\circ, 171.1^\circ)$, endpoint-evaluated Rusanov fluxes combined with sharp reconstructions lock onto the wrong weak solution on both grids. Time-resolved measurements reveal early-time locking even in structured ENO3 and WENO3-Z (which barely unzip laterally before $T=1$), while multi-cell vertex-ring Barth--Jespersen, isotropic $60^\circ$ $P^2$ sectors, and the absence of Cartesian $\ell^1$ staircase dissipation explain why TVD-BJ, ENO3, WENO3-Z, and CWENO5-Z all lock permanently on triangles while only minimum-norm ENO2 unzips.
-  \item \emph{Smooth oscillatory transport (Problem~4):} High-order accuracy provides decisive work--precision gains on both mesh types: $80^2$ Cartesian WENO5-Z beats $320^2$ TVD-MC in $17.7\times$ less time, and $25{,}088$-triangle $P^4$ CWENO5-Z achieves full fifth-order convergence ($\mathrm{EOC}_1 = 5.09$, $\mathrm{EOC}_\infty = 4.95$) slightly below equal-DOF $160^2$ Cartesian WENO5-Z.
-  \item \emph{Verification and conservation:} Exact geometric cell-average initialization, stage-weighted boundary flux accounting, and deterministic serial/MPI halo exchanges preserve discrete mass conservation to $10^{-16}$--$10^{-12}$ and maintain $< 10^{-14}$ serial--parallel agreement across the entire solver suite.
-\end{enumerate}
+Across the four test problems, the practical value of higher-order reconstructions depends strongly on the solution structure. For smooth transport (Problem~4), the payoff is decisive on both grid families: first-order upwind loses more than half of the peak amplitude even on the finest grids, whereas WENO5-Z and CWENO5-Z preserve the wave packet nearly intact and outperform second-order schemes already on coarser meshes at lower computational cost. For linear contact discontinuities (Problems~1 and~2), moving beyond first order dramatically sharpens shear layers and suppresses cross-stream leakage on skewed triangles, with Cartesian errors matching the expected $h^{p/(p+1)}$ scaling. On irregular triangulations, however, the marginal gain from third order (ENO3/WENO3-Z) to fifth order (CWENO5-Z) is much smaller for pure discontinuities than for smooth fields, since accuracy near a jump is limited by the irregular cell geometry rather than smooth polynomial truncation error.
+
+The nonconvex KPP test (Problem~3) shows the main limitation of low-dissipation schemes: high formal order alone does not guarantee convergence to the physical entropy solution when the numerical flux only sees the two interface states $(u_L, u_R)$. On both grid families, the sharpest reconstructions lock onto a non-physical direct shock and pinch off the upper-left rarefaction wave. Overall, third-order schemes offer a good balance of accuracy and cost on irregular meshes, fifth-order schemes clearly dominate smooth wave propagation, and nonconvex nonlinear problems still require an entropy-consistent flux or explicit entropy stabilization.
 
 %======================================================================
 {\footnotesize
 \begin{thebibliography}{99}
 \setlength{\parsep}{0pt}
 \setlength{\parskip}{0pt}
-\setlength{\itemsep}{0.5pt}
+\setlength{\itemsep}{0pt}
 
 \bibitem{BarthJespersen1989}
 T.~J. Barth and D.~C. Jespersen,
@@ -1895,6 +1061,11 @@ D.~A. Dunavant,
 \emph{High degree efficient symmetrical Gaussian quadrature rules for the triangle},
 Internat. J. Numer. Methods Engrg. \textbf{21} (1985), 1129--1148.
 
+\bibitem{Godunov1959}
+S.~K. Godunov,
+\emph{A finite difference method for the numerical computation of discontinuous solutions of the equations of fluid dynamics},
+Mat. Sb. \textbf{47(89)} (1959), 271--306 (in Russian).
+
 \bibitem{Gottlieb2001}
 S.~Gottlieb, C.-W. Shu, and E.~Tadmor,
 \emph{Strong stability-preserving high-order time discretization methods},
@@ -1904,6 +1075,11 @@ SIAM Rev. \textbf{43} (2001), 89--112.
 J.-L. Guermond, R.~Pasquetti, and B.~Popov,
 \emph{Entropy viscosity method for nonlinear conservation laws},
 J. Comput. Phys. \textbf{230} (2011), 4248--4267.
+
+\bibitem{Harten1987}
+A.~Harten, B.~Engquist, S.~Osher, and S.~R. Chakravarthy,
+\emph{Uniformly high order accurate essentially non-oscillatory schemes, III},
+J. Comput. Phys. \textbf{71} (1987), 231--303.
 
 \bibitem{JiangShu1996}
 G.-S. Jiang and C.-W. Shu,
@@ -1924,6 +1100,11 @@ SIAM J. Sci. Comput. \textbf{29} (2007), 2381--2401.
 D.~Levy, G.~Puppo, and G.~Russo,
 \emph{Central WENO schemes for hyperbolic systems of conservation laws},
 ESAIM: M2AN \textbf{33} (1999), 547--571.
+
+\bibitem{Liu1994}
+X.-D. Liu, S.~Osher, and T.~Chan,
+\emph{Weighted essentially non-oscillatory schemes},
+J. Comput. Phys. \textbf{115} (1994), 200--212.
 
 \bibitem{Oleinik1959}
 O.~A. Oleinik,

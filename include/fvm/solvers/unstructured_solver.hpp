@@ -88,6 +88,14 @@ struct UnstructuredRunOptions {
     std::string snapshot_prefix = "step";  // snapshot filename prefix (<prefix>_0000.vtu)
 };
 
+struct StencilDiagnostics {
+    Real max_primary_cond = 0.0;  // max R-diag condition ratio on primary LS stencil (P1/P2/P4)
+    Index min_sectors = 0;        // min directional sectors (P2/CWENO5) or valid pairs (ENO2)
+    Real mean_sectors = 0.0;      // mean directional sectors / pairs across all mesh cells
+    Index zero_sector_cells = 0;  // cells with 0 directional sectors/pairs (unlimited fallback)
+    Index low_sector_cells = 0;   // cells with <3 sectors (P2/P4) or <2 pairs (ENO2)
+};
+
 struct UnstructuredRunSummary {
     Index steps = 0;
     Real final_time = 0.0;
@@ -141,6 +149,9 @@ public:
 
     /// Static explicit positivity step limit (for linear advection; for nonlinear laws use compute_dt).
     Real dt_cfl_limit() const { return dt_cfl_limit_; }
+
+    /// Stencil conditioning and directional-sector coverage diagnostics (globally reduced under MPI).
+    const StencilDiagnostics& stencil_diagnostics() const { return stencil_diag_; }
 
     /// Computes explicit CFL-stable step size for the current state.
     Real compute_dt(const std::vector<Real>& u, Real cfl) const;
@@ -247,6 +258,7 @@ private:
 
     Real max_discrete_div_ = 0.0;
     Real dt_cfl_limit_ = 0.0;
+    StencilDiagnostics stencil_diag_{};
 };
 
 }  // namespace fvm::solvers

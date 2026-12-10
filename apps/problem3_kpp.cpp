@@ -281,11 +281,9 @@ void run_structured(const std::vector<solvers::SchemeSpec>& specs,
 }
 
 void run_unstructured(const std::vector<solvers::SchemeSpec>& specs,
-                      const std::string& mesh_mode,
-                      Real eff_jitter, int eff_smooth,
+                      Real tri_jitter, int lloyd_iters,
                       const std::vector<Index>& ref_levels,
                       Index base_nx, Index base_ny,
-                      Index ref_monotone_level,
                       solvers::UnstructuredLimiter tvd_limiter,
                       time::RKMethod rk_method,
                       Real cfl, Real t_end,
@@ -297,58 +295,24 @@ void run_unstructured(const std::vector<solvers::SchemeSpec>& specs,
     const Real u_out = 0.25 * PI;
 
     const Index max_run_ref = *std::max_element(ref_levels.begin(), ref_levels.end());
-    const bool use_nested_ref =
-        (ref_monotone_level > 0 && (mesh_mode == "nested" || mesh_mode == "structured_tri"));
-    const Index max_mesh_ref = use_nested_ref ? std::max(max_run_ref, ref_monotone_level) : max_run_ref;
-
     const auto meshes = bench::build_mesh_hierarchy(
-        -half, half, -half, half, base_nx, base_ny, max_mesh_ref, mesh_mode, eff_jitter, eff_smooth, 42);
-    const std::string mesh_suffix = (mesh_mode == "nested") ? "" : ("_" + mesh_mode);
+        -half, half, -half, half, base_nx, base_ny, max_run_ref, tri_jitter, lloyd_iters, 42);
+    const std::string mesh_suffix = (lloyd_iters > 0) ? "_lloyd" : "";
 
     const auto law = solvers::make_unstructured_kpp_law();
     auto bc_val = [u_out](Real, Real, Real, int) -> Real { return u_out; };
 
-    std::vector<Real> ref_field;
-    bool has_ref = false;
-    if (use_nested_ref) {
-        const auto& ref_mesh = meshes.at(ref_monotone_level);
-        if (is_root) {
-            std::cout << "Computing unstructured KPP monotone reference at ref=" << ref_monotone_level
-                      << " (" << ref_mesh.num_cells() << " triangles, ranks="
-                      << mpi_guard.size() << ")...\n";
-        }
-        init_unstructured_kpp(ref_mesh, ref_field, u_in, u_out);
-        const auto ref_decomp = mpi::UnstructuredDecomp::create(ref_mesh);
-        solvers::UnstructuredFVSolver ref_solver(
-            ref_mesh, law, bc_val, solvers::ReconstructionScheme::FirstOrder, 1,
-            solvers::UnstructuredLimiter::BarthJespersen, 3,
-            solvers::WENOWeightType::WENO_Z, &ref_decomp, 3);
-        solvers::UnstructuredRunOptions ref_opts;
-        ref_opts.rk_method = time::RKMethod::Euler;
-        ref_opts.cfl = cfl;
-        ref_opts.t_end = t_end;
-        const auto ref_sum = ref_solver.run(ref_field, ref_opts);
-        has_ref = true;
-        if (is_root) {
-            std::cout << "  Reference done: steps=" << ref_sum.steps
-                      << ", time=" << ref_sum.runtime_sec << "s"
-                      << ", u in [" << ref_sum.final_stats.min_val << ", "
-                      << ref_sum.final_stats.max_val << "]"
-                      << ", max_RM=" << ref_sum.max_conservation_residual << "\n";
-        }
-    }
-
     if (is_root) {
         std::filesystem::create_directories(out_dir);
         std::cout << "=== Problem 3 [kpp | unstructured]: KPP Rotating Wave on Triangles ===\n"
-                  << "  mesh=" << mesh_mode << " [base=" << base_nx << "x" << base_ny
-                  << ", jitter=" << eff_jitter << ", smooth=" << eff_smooth << "]"
+                  << "  mesh=perturbed [base=" << base_nx << "x" << base_ny
+                  << ", jitter=" << tri_jitter << ", lloyd=" << lloyd_iters << "]"
                   << ", domain=[-2.5,2.5]^2, T=" << t_end << ", CFL=" << cfl
                   << ", alpha=1, RK=" << time::to_string(rk_method)
                   << ", ranks=" << mpi_guard.size() << "\n";
+        bench::print_mesh_quality_summary(std::cout, meshes, ref_levels);
     }
 
-    std::vector<ConvergenceRow> rows;
     for (const auto spec : specs) {
         const auto cfg = bench::make_unstructured_scheme_config(spec, tvd_limiter, rk_method);
         if (is_root) std::cout << "\n[" << cfg.label << "]\n";
@@ -385,17 +349,6 @@ void run_unstructured(const std::vector<solvers::SchemeSpec>& specs,
 
             const auto summary = solver.run(u, opts);
             if (is_root) {
-                ErrorNorms norms;
-                const bool can_compare_ref = has_ref && ref <= ref_monotone_level &&
-                    !(cfg.scheme == solvers::ReconstructionScheme::FirstOrder && ref == ref_monotone_level);
-                if (can_compare_ref) {
-                    const auto ref_coarse = (ref == ref_monotone_level)
-                        ? ref_field
-                        : bench::restrict_nested_field(ref_field, meshes.at(ref_monotone_level),
-                                                       mesh, ref_monotone_level - ref);
-                    norms = compute_error_norms(u, ref_coarse, mesh.cell_areas());
-                }
-
                 if (ridx + 1 == ref_levels.size()) {
                     write_unstructured_kpp_cut_csv(
                         mesh, u, 0.6344,
@@ -404,36 +357,18 @@ void run_unstructured(const std::vector<solvers::SchemeSpec>& specs,
 
                 std::cout << "  [ref=" << ref << "] cells=" << mesh.num_cells()
                           << " | steps=" << summary.steps
-                          << " | h_diam=" << mesh.h_max_diam()
+                          << " | h=" << mesh.h_eff()
                           << " | u in [" << summary.final_stats.min_val << ", "
-                          << summary.final_stats.max_val << "]";
-                if (can_compare_ref) {
-                    std::cout << " | E1_vs_ref=" << norms.l1
-                              << " | Einf_vs_ref=" << norms.linf;
-                }
-                std::cout << " | max_RM=" << summary.max_conservation_residual << "\n";
-
-                if (can_compare_ref) {
-                    rows.push_back({
-                        cfg.label,
-                        mesh.num_cells(),
-                        mesh.h_max_diam(),
-                        norms,
-                        0.0, 0.0, 0.0,
-                        summary.max_conservation_residual,
-                        summary.runtime_sec
-                    });
-                }
+                          << summary.final_stats.max_val << "]"
+                          << " | max_RM=" << summary.max_conservation_residual
+                          << " | time=" << summary.runtime_sec << "s"
+                          << bench::format_stencil_diag(solver) << "\n";
             }
         }
     }
 
     if (is_root) {
-        populate_eoc(rows);
-        std::cout << "\n";
-        print_convergence_table(std::cout, rows);
-        write_convergence_csv(out_dir + "/convergence" + mesh_suffix + ".csv", rows);
-        std::cout << "Saved unstructured kpp outputs to " << out_dir << "/\n\n";
+        std::cout << "\nSaved unstructured kpp outputs to " << out_dir << "/\n\n";
     }
 }
 
@@ -444,7 +379,6 @@ int main(int argc, char** argv) {
 
     std::string solver_arg = "all";
     std::string scheme_arg = "all";
-    std::string mesh_mode = "nested";
     std::string struct_lim_arg = "auto";
     std::string unstruct_lim_arg = "auto";
     time::RKMethod rk_method = time::RKMethod::RK5;
@@ -455,17 +389,14 @@ int main(int argc, char** argv) {
     std::vector<Index> refs = {1, 2, 3};
     Index base_nx = 20;
     Index base_ny = 20;
-    bool has_ref_level_arg = false;
-    Index ref_level_arg = 4;
-    Real tri_jitter = -1.0;
-    int tri_smooth = -1;
+    Real tri_jitter = 0.40;
+    int lloyd_iters = 0;
     std::string out_dir = "output/kpp";
 
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--solver" && i + 1 < argc) solver_arg = argv[++i];
         else if (arg == "--scheme" && i + 1 < argc) scheme_arg = argv[++i];
-        else if (arg == "--mesh" && i + 1 < argc) mesh_mode = argv[++i];
         else if (arg == "--struct-limiter" && i + 1 < argc) struct_lim_arg = argv[++i];
         else if (arg == "--unstruct-limiter" && i + 1 < argc) unstruct_lim_arg = argv[++i];
         else if (arg == "--rk" && i + 1 < argc) rk_method = time::parse_rk_method(argv[++i]);
@@ -476,11 +407,8 @@ int main(int argc, char** argv) {
         else if (arg == "--refs" && i + 1 < argc) refs = bench::parse_index_list(argv[++i]);
         else if (arg == "--base-nx" && i + 1 < argc) base_nx = static_cast<Index>(std::stoul(argv[++i]));
         else if (arg == "--base-ny" && i + 1 < argc) base_ny = static_cast<Index>(std::stoul(argv[++i]));
-        else if (arg == "--ref-level" && i + 1 < argc) {
-            ref_level_arg = static_cast<Index>(std::stoul(argv[++i]));
-            has_ref_level_arg = true;
-        } else if (arg == "--tri-jitter" && i + 1 < argc) tri_jitter = std::stod(argv[++i]);
-        else if (arg == "--tri-smooth" && i + 1 < argc) tri_smooth = std::stoi(argv[++i]);
+        else if (arg == "--tri-jitter" && i + 1 < argc) tri_jitter = std::stod(argv[++i]);
+        else if (bench::try_parse_lloyd_arg(i, argc, argv, lloyd_iters)) {}
         else if (arg == "--out" && i + 1 < argc) out_dir = argv[++i];
         else if (arg == "--help" || arg == "-h") {
             if (mpi_guard.rank() == 0) {
@@ -493,12 +421,12 @@ int main(int argc, char** argv) {
                           << "  --grids n1,n2,...                           (structured, default: 100,200,400,800)\n"
                           << "  --ref N                                     (structured monotone ref; 0 disables, default: 1600)\n"
                           << "  --refs r0,r1,...                            (unstructured, default: 1,2,3)\n"
-                          << "  --ref-level R                               (unstructured monotone ref; 0 disables, default: max_ref+1)\n"
-                          << "  --mesh nested|irregular|structured_tri      (default: nested)\n"
                           << "  --base-nx N --base-ny M                     (default: 20x20)\n"
+                          << "  --tri-jitter val                            (vertex perturbation in [0,0.46], default: 0.40)\n"
+                          << "  --lloyd [on|off] / --no-lloyd               (Lloyd smoothing on/off, default: off)\n"
+                          << "  --lloyd-iters n                             (explicit Lloyd iteration count, default: 0; 5 when --lloyd)\n"
                           << "  --struct-limiter auto|minmod|mc|vanleer|superbee (default: minmod)\n"
                           << "  --unstruct-limiter auto|bj|venkat           (default: bj)\n"
-                          << "  --tri-jitter val --tri-smooth n             (Delaunay mesh options)\n"
                           << "  --out dir                                   (default: output/kpp)\n";
             }
             return 0;
@@ -515,18 +443,14 @@ int main(int argc, char** argv) {
     const auto unstruct_lim = (unstruct_lim_arg == "auto")
         ? solvers::UnstructuredLimiter::BarthJespersen
         : solvers::parse_unstructured_limiter(unstruct_lim_arg);
-    const Real eff_jitter = (tri_jitter >= 0.0) ? tri_jitter : (mesh_mode == "irregular" ? 0.45 : 0.35);
-    const int eff_smooth = (tri_smooth >= 0) ? tri_smooth : (mesh_mode == "irregular" ? 0 : 5);
-    const Index max_r = *std::max_element(refs.begin(), refs.end());
-    const Index mon_ref = has_ref_level_arg ? ref_level_arg : (max_r + 1);
 
     if (sel.structured) {
         run_structured(specs, grids, ref_n, struct_lim, rk_method, cfl, t_end,
                        out_dir + "/structured", mpi_guard);
     }
     if (sel.unstructured) {
-        run_unstructured(specs, mesh_mode, eff_jitter, eff_smooth, refs, base_nx, base_ny,
-                         mon_ref, unstruct_lim, rk_method, cfl, t_end,
+        run_unstructured(specs, tri_jitter, lloyd_iters, refs, base_nx, base_ny,
+                         unstruct_lim, rk_method, cfl, t_end,
                          out_dir + "/unstructured", mpi_guard);
     }
     return 0;

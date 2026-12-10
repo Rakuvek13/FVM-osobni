@@ -63,9 +63,16 @@ public:
     Real h_min() const { return h_min_; }
     Real h_max() const { return h_max_; }
     Real h_mean() const { return h_mean_; }
+    /// Effective mesh size sqrt(total_area / num_cells), immune to single-cell outlier fluctuations.
+    Real h_eff() const { return h_eff_; }
     Real h_max_diam() const { return h_max_diam_; }
     Real min_inradius() const { return min_inradius_; }
     Real min_quality() const { return min_quality_; }
+    Real mean_quality() const { return mean_quality_; }
+    /// Maximum cell aspect ratio diam / (2 * inradius) (sqrt(3) for equilateral, ~L/h for slender).
+    Real max_aspect_ratio() const { return max_aspect_ratio_; }
+    /// Maximum area jump ratio max(|K_L|/|K_R|, |K_R|/|K_L|) across interior faces.
+    Real max_area_ratio() const { return max_area_ratio_; }
 
     /// Returns the CCW vertex coordinates of cell `cell_id`.
     std::vector<Vec2> cell_polygon(Index cell_id) const;
@@ -108,9 +115,13 @@ private:
     Real h_min_ = 0.0;
     Real h_max_ = 0.0;
     Real h_mean_ = 0.0;
+    Real h_eff_ = 0.0;
     Real h_max_diam_ = 0.0;
     Real min_inradius_ = 0.0;
     Real min_quality_ = 0.0;
+    Real mean_quality_ = 0.0;
+    Real max_aspect_ratio_ = 0.0;
+    Real max_area_ratio_ = 1.0;
 };
 
 }  // namespace fvm

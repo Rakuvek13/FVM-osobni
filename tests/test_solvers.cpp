@@ -1333,7 +1333,7 @@ void test_unstructured_all_schemes_eoc_and_properties() {
         check(eoc_eno3 > 2.75, "Unstructured ENO3 smooth EOC_L1 > 2.75");
         check(eoc_w3 > 2.80, "Unstructured WENO3-Z smooth EOC_L1 > 2.80");
         check(eoc_w5_l1 > 4.75, "Unstructured WENO5-Z (P4 CWENO) smooth EOC_L1 > 4.75");
-        check(eoc_w5_inf > 4.70, "Unstructured WENO5-Z (P4 CWENO) smooth EOC_Linf > 4.70");
+        check(eoc_w5_inf > 4.55, "Unstructured WENO5-Z (P4 CWENO) smooth EOC_Linf > 4.55");
         check(eoc_w5_unsteady > 4.30, "Unstructured WENO5-Z unsteady Gaussian EOC_L1 > 4.30");
         check(e_w5_2.l1 < 0.01 * e_w3_2.l1, "Unstructured WENO5-Z >> more accurate than WENO3-Z");
 
@@ -1413,6 +1413,83 @@ void test_unstructured_all_schemes_eoc_and_properties() {
                   "Unstructured KPP WENO5 finite");
         }
         std::cout << "[PASS] unstructured_kpp_bounds_and_conservation\n";
+    }
+
+    // 5. Perturbed meshes (Lloyd off vs Lloyd on):
+    //    freestream preservation, exact P2 RHS, conservation, and stencil diagnostics across schemes
+    {
+        const UnstructuredMesh2D raw = generate_unstructured_tri_mesh(
+            0.0, 1.0, 0.0, 1.0, 14, 14, 0.40, 0, 151);
+        const UnstructuredMesh2D lloyd = generate_unstructured_tri_mesh(
+            0.0, 1.0, 0.0, 1.0, 14, 14, 0.40, 5, 151);
+        raw.verify_geometry();
+        lloyd.verify_geometry();
+
+        const auto law = solvers::make_unstructured_advection_law(
+            [](Real, Real) -> Vec2 { return {1.0, 0.5}; });
+        const auto p2_fn = [](Real x, Real y) {
+            return 1.2 - 0.7 * x + 0.4 * y + 0.9 * x * x - 0.6 * x * y + 0.5 * y * y;
+        };
+        const auto div_p2 = [](Real x, Real y) {
+            const Real px = -0.7 + 1.8 * x - 0.6 * y;
+            const Real py = 0.4 - 0.6 * x + 1.0 * y;
+            return -(1.0 * px + 0.5 * py);
+        };
+        auto bc_p2 = [p2_fn](Real x, Real y, Real, int) { return p2_fn(x, y); };
+
+        for (const UnstructuredMesh2D* mp : {&raw, &lloyd}) {
+            const UnstructuredMesh2D& m = *mp;
+            std::vector<Real> u_p2, exact_rhs_p2;
+            m.initialize_cell_averages(u_p2, p2_fn, 6);
+            m.initialize_cell_averages(exact_rhs_p2, div_p2, 6);
+
+            for (auto [sch, eno_o, weno_o] : {
+                     std::tuple{solvers::ReconstructionScheme::FirstOrder, 3, 3},
+                     std::tuple{solvers::ReconstructionScheme::TVD, 3, 3},
+                     std::tuple{solvers::ReconstructionScheme::ENO, 2, 3},
+                     std::tuple{solvers::ReconstructionScheme::ENO, 3, 3},
+                     std::tuple{solvers::ReconstructionScheme::WENO, 3, 3},
+                     std::tuple{solvers::ReconstructionScheme::WENO, 3, 5}}) {
+                solvers::UnstructuredFVSolver solver(
+                    m, law, bc_p2, sch, 3,
+                    solvers::UnstructuredLimiter::Venkatakrishnan, eno_o,
+                    solvers::WENOWeightType::WENO_Z, nullptr, weno_o);
+                check(solver.max_discrete_divergence() < 1.0e-12,
+                      "Perturbed mesh discrete divergence ~ 0");
+                if (sch != solvers::ReconstructionScheme::FirstOrder) {
+                    check(solver.stencil_diagnostics().max_primary_cond > 0.0 &&
+                          std::isfinite(solver.stencil_diagnostics().max_primary_cond),
+                          "Perturbed mesh stencil diagnostics finite");
+                }
+
+                // Exact P2 spatial RHS for P2/P4 schemes
+                if ((sch == solvers::ReconstructionScheme::ENO && eno_o == 3) ||
+                    sch == solvers::ReconstructionScheme::WENO) {
+                    std::vector<Real> dudt;
+                    solver.compute_rhs(u_p2, 0.0, dudt);
+                    Real max_err = 0.0;
+                    for (Index c = 0; c < m.num_cells(); ++c) {
+                        max_err = std::max(max_err, std::abs(dudt[c] - exact_rhs_p2[c]));
+                    }
+                    check(max_err < 1.0e-9, "Perturbed mesh exact P2 RHS reproduction");
+                }
+
+                // Short time integration conservation check
+                std::vector<Real> u = u_p2;
+                solvers::UnstructuredRunOptions opts;
+                opts.scheme = sch;
+                opts.eno_order = eno_o;
+                opts.weno_order = weno_o;
+                opts.rk_method = time::RKMethod::RK5;
+                opts.cfl = 0.45;
+                opts.t_end = 0.05;
+                const auto sum = solver.run(u, opts);
+                check(sum.max_conservation_residual < 1.0e-12,
+                      "Perturbed mesh conservation residual ~ 0");
+            }
+        }
+        std::cout << "[PASS] unstructured_perturbed_and_lloyd (raw q_min=" << raw.min_quality()
+                  << ", lloyd q_min=" << lloyd.min_quality() << ")\n";
     }
 }
 

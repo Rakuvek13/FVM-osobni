@@ -10,6 +10,8 @@
 #include "fvm/solvers/structured_solver.hpp"
 #include "fvm/solvers/unstructured_solver.hpp"
 
+#include <iomanip>
+#include <ostream>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -142,63 +144,88 @@ inline void configure_unstructured_vtk(solvers::UnstructuredRunOptions& opts,
     opts.snapshot_prefix = run_id;
 }
 
+inline bool try_parse_lloyd_arg(int& i, int argc, char** argv, int& lloyd_iters) {
+    const std::string arg = argv[i];
+    if (arg == "--lloyd") {
+        if (i + 1 < argc) {
+            const std::string next = argv[i + 1];
+            if (next == "on" || next == "true" || next == "1") {
+                lloyd_iters = 5;
+                ++i;
+                return true;
+            }
+            if (next == "off" || next == "false" || next == "0") {
+                lloyd_iters = 0;
+                ++i;
+                return true;
+            }
+        }
+        lloyd_iters = 5;
+        return true;
+    }
+    if (arg == "--no-lloyd") {
+        lloyd_iters = 0;
+        return true;
+    }
+    if ((arg == "--lloyd-iters" || arg == "--tri-smooth") && i + 1 < argc) {
+        lloyd_iters = std::max(0, std::stoi(argv[++i]));
+        return true;
+    }
+    return false;
+}
+
+inline void print_mesh_quality_summary(std::ostream& os,
+                                       const std::vector<UnstructuredMesh2D>& meshes,
+                                       const std::vector<Index>& ref_levels) {
+    os << "  Mesh quality:\n";
+    for (Index ref : ref_levels) {
+        const auto& m = meshes.at(ref);
+        os << "    [ref=" << ref << "] cells=" << m.num_cells()
+           << " | h_eff=" << m.h_eff()
+           << " | h_diam=" << m.h_max_diam()
+           << " | q_min=" << m.min_quality()
+           << " q_mean=" << m.mean_quality()
+           << " | AR_max=" << m.max_aspect_ratio()
+           << " | area_jump=" << m.max_area_ratio() << "\n";
+    }
+}
+
+inline std::string format_stencil_diag(const solvers::UnstructuredFVSolver& solver) {
+    if (solver.scheme() == solvers::ReconstructionScheme::FirstOrder) {
+        return "";
+    }
+    const auto& sd = solver.stencil_diagnostics();
+    std::ostringstream oss;
+    oss << std::setprecision(4) << " | cond=" << sd.max_primary_cond;
+    const bool has_sec =
+        (solver.scheme() == solvers::ReconstructionScheme::ENO) ||
+        (solver.scheme() == solvers::ReconstructionScheme::WENO);
+    if (has_sec) {
+        oss << " sec>=" << sd.min_sectors
+            << "(avg=" << std::fixed << std::setprecision(2) << sd.mean_sectors
+            << ",zero=" << sd.zero_sector_cells << ")";
+    }
+    return oss.str();
+}
+
 inline std::vector<UnstructuredMesh2D> build_mesh_hierarchy(
     Real xmin, Real xmax, Real ymin, Real ymax,
     Index base_nx, Index base_ny,
     Index max_ref,
-    const std::string& mesh_mode,
-    Real eff_jitter, int eff_smooth,
+    Real jitter,
+    int lloyd_iters,
     unsigned int base_seed) {
     std::vector<UnstructuredMesh2D> meshes;
     meshes.reserve(max_ref + 1);
-    if (mesh_mode == "nested") {
+    for (Index r = 0; r <= max_ref; ++r) {
+        const Index scale = Index{1} << r;
         meshes.push_back(generate_unstructured_tri_mesh(
-            xmin, xmax, ymin, ymax, base_nx, base_ny, eff_jitter, eff_smooth, base_seed));
-        for (Index r = 0; r < max_ref; ++r) {
-            meshes.push_back(meshes.back().refine_uniform());
-        }
-    } else if (mesh_mode == "irregular") {
-        for (Index r = 0; r <= max_ref; ++r) {
-            const Index scale = Index{1} << r;
-            meshes.push_back(generate_unstructured_tri_mesh(
-                xmin, xmax, ymin, ymax, base_nx * scale, base_ny * scale,
-                eff_jitter, eff_smooth, static_cast<unsigned int>(base_seed + 59 + 37 * r)));
-        }
-    } else if (mesh_mode == "structured_tri") {
-        meshes.push_back(generate_structured_tri_mesh(
-            xmin, xmax, ymin, ymax, base_nx, base_ny, StructuredTriPattern::Alternating));
-        for (Index r = 0; r < max_ref; ++r) {
-            meshes.push_back(meshes.back().refine_uniform());
-        }
-    } else {
-        throw std::invalid_argument(
-            "Unknown --mesh mode (expected nested|irregular|structured_tri): " + mesh_mode);
+            xmin, xmax, ymin, ymax,
+            base_nx * scale, base_ny * scale,
+            jitter, lloyd_iters,
+            static_cast<unsigned int>(base_seed + 101 + 37 * r)));
     }
     return meshes;
-}
-
-/// Conservative area-weighted restriction from nested fine mesh (level r_fine)
-/// to coarse parent mesh (level r_coarse), exploiting exact 1-to-4 child ordering.
-inline std::vector<Real> restrict_nested_field(const std::vector<Real>& fine_u,
-                                               const UnstructuredMesh2D& fine_mesh,
-                                               const UnstructuredMesh2D& coarse_mesh,
-                                               Index level_diff) {
-    const Index children_per_cell = Index{1} << (2 * level_diff);
-    if (fine_mesh.num_cells() != coarse_mesh.num_cells() * children_per_cell) {
-        throw std::invalid_argument("restrict_nested_field: non-nested cell count mismatch");
-    }
-    const auto& fine_areas = fine_mesh.cell_areas();
-    const auto& coarse_areas = coarse_mesh.cell_areas();
-    std::vector<Real> out(coarse_mesh.num_cells(), 0.0);
-    for (Index c = 0; c < coarse_mesh.num_cells(); ++c) {
-        Real mass = 0.0;
-        const Index base = c * children_per_cell;
-        for (Index k = 0; k < children_per_cell; ++k) {
-            mass += fine_u[base + k] * fine_areas[base + k];
-        }
-        out[c] = mass / coarse_areas[c];
-    }
-    return out;
 }
 
 }  // namespace fvm::bench

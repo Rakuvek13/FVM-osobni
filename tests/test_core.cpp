@@ -191,6 +191,36 @@ void test_structured_meshes_and_geometry() {
     // int_{[0,1]^2} (x^6 + 2 x^3 y^3 + y^6) = 1/7 + 2*(1/4)*(1/4) + 1/7 = 2/7 + 1/8 = 23/56
     check(std::abs(int_deg6 - 23.0 / 56.0) < 1.0e-13, "Degree-8 triangle quadrature exact on deg-6 poly");
 
+    // 6. Perturbed quad-split meshes: Lloyd off (raw perturbed) vs Lloyd on (almost structured)
+    const UnstructuredMesh2D p_raw = generate_unstructured_tri_mesh(
+        0.0, 4.0, 0.0, 1.0, 20, 6, 0.45, 0, 123, true);
+    const UnstructuredMesh2D p_lloyd = generate_unstructured_tri_mesh(
+        0.0, 4.0, 0.0, 1.0, 20, 6, 0.45, 5, 123, false);
+    p_raw.verify_geometry();
+    p_lloyd.verify_geometry();
+    Real p_area = 0.0, p_patch = 0.0;
+    for (Index c = 0; c < p_raw.num_cells(); ++c) {
+        p_area += p_raw.cells()[c].area;
+        p_patch += geom::intersection_area_box(p_raw.cell_polygon(c), 0.5, 1.0, 0.25, 0.75);
+    }
+    check(std::abs(p_area - 4.0) < 1.0e-12, "Perturbed mesh domain area exact");
+    check(std::abs(p_patch - 0.25) < 1.0e-12, "Perturbed mesh box clipping exact");
+    check(std::abs(p_raw.h_eff() - std::sqrt(4.0 / static_cast<Real>(p_raw.num_cells()))) < 1.0e-14,
+          "h_eff equals sqrt(area / num_cells)");
+    check(p_lloyd.min_quality() > p_raw.min_quality() && p_lloyd.mean_quality() > p_raw.mean_quality(),
+          "Lloyd smoothing strictly improves min and mean triangle quality");
+    check(p_raw.min_quality() < 0.45 && p_raw.max_area_ratio() > 2.0,
+          "Raw perturbed mesh produces genuinely skewed/non-uniform triangles");
+    check(p_lloyd.min_quality() > 0.60, "Lloyd-smoothed perturbed mesh is nearly structured (q_min > 0.60)");
+
+    // Stress-test reflex-safe splitting and Lloyd backtracking across many seeds at max jitter
+    for (unsigned int s = 1; s <= 30; ++s) {
+        const auto m0 = generate_unstructured_tri_mesh(0.0, 1.0, 0.0, 1.0, 8, 8, 0.46, 0, s);
+        const auto m5 = generate_unstructured_tri_mesh(0.0, 1.0, 0.0, 1.0, 8, 8, 0.46, 5, s);
+        m0.verify_geometry();
+        m5.verify_geometry();
+    }
+
     std::cout << "[PASS] structured_and_unstructured_meshes_and_geometry\n";
 }
 
@@ -261,7 +291,7 @@ void test_vtk_output() {
     smesh.initialize_cell_averages(sf, [](Real x, Real y) { return std::sin(PI * x) * std::cos(PI * y); });
     io::write_vti((tmp_dir / "struct_0000.vti").string(), smesh, {{"u", &sf}});
 
-    const UnstructuredMesh2D umesh = generate_structured_tri_mesh(0.0, 1.0, 0.0, 1.0, 4, 4);
+    const UnstructuredMesh2D umesh = generate_unstructured_tri_mesh(0.0, 1.0, 0.0, 1.0, 4, 4, 0.0, 0);
     std::vector<Real> uf(umesh.num_cells(), 1.0);
     std::vector<Vec2> uv(umesh.num_cells(), {1.0, 0.0});
     io::write_vtu((tmp_dir / "unstruct_0000.vtu").string(), umesh, {{"u", &uf}}, {{"velocity", &uv}});

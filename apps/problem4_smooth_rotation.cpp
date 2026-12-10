@@ -266,8 +266,7 @@ void run_structured(const std::vector<solvers::SchemeSpec>& specs,
 }
 
 void run_unstructured(const std::vector<solvers::SchemeSpec>& specs,
-                      const std::string& mesh_mode,
-                      Real eff_jitter, int eff_smooth,
+                      Real tri_jitter, int lloyd_iters,
                       const std::vector<Index>& ref_levels,
                       Index base_nx, Index base_ny,
                       solvers::UnstructuredLimiter tvd_limiter,
@@ -305,18 +304,19 @@ void run_unstructured(const std::vector<solvers::SchemeSpec>& specs,
 
     const Index max_ref = *std::max_element(ref_levels.begin(), ref_levels.end());
     const auto meshes = bench::build_mesh_hierarchy(
-        0.0, 1.0, 0.0, 1.0, base_nx, base_ny, max_ref, mesh_mode, eff_jitter, eff_smooth, 42);
-    const std::string mesh_suffix = (mesh_mode == "nested") ? "" : ("_" + mesh_mode);
+        0.0, 1.0, 0.0, 1.0, base_nx, base_ny, max_ref, tri_jitter, lloyd_iters, 42);
+    const std::string mesh_suffix = (lloyd_iters > 0) ? "_lloyd" : "";
 
     if (is_root) {
         std::filesystem::create_directories(out_dir);
         std::cout << "=== Problem 4 [smooth_rotation | unstructured]: Smooth Solid-Body Rotation on Triangles ===\n"
-                  << "  mesh=" << mesh_mode << " [base=" << base_nx << "x" << base_ny
-                  << ", jitter=" << eff_jitter << ", smooth=" << eff_smooth << "]"
+                  << "  mesh=perturbed [base=" << base_nx << "x" << base_ny
+                  << ", jitter=" << tri_jitter << ", lloyd=" << lloyd_iters << "]"
                   << ", sigma=" << sigma << ", k=" << k_wave / PI << "*pi"
                   << ", T=" << t_end << ", CFL=" << cfl
                   << ", RK=" << time::to_string(rk_method)
                   << ", ranks=" << mpi_guard.size() << "\n";
+        bench::print_mesh_quality_summary(std::cout, meshes, ref_levels);
     }
 
     std::vector<ConvergenceRow> rows;
@@ -376,19 +376,20 @@ void run_unstructured(const std::vector<solvers::SchemeSpec>& specs,
 
                 std::cout << "  [ref=" << ref << "] cells=" << mesh.num_cells()
                           << " | steps=" << summary.steps
-                          << " | h_diam=" << mesh.h_max_diam()
+                          << " | h=" << mesh.h_eff()
                           << " | u in [" << summary.final_stats.min_val << ", "
                           << summary.final_stats.max_val << "]"
                           << " | R_peak=" << metrics.peak_retention
                           << " | R_L2=" << metrics.l2_retention
                           << " | E1=" << norms.l1
                           << " | Einf=" << norms.linf
-                          << " | max_RM=" << summary.max_conservation_residual << "\n";
+                          << " | max_RM=" << summary.max_conservation_residual
+                          << bench::format_stencil_diag(solver) << "\n";
 
                 rows.push_back({
                     cfg.label,
                     mesh.num_cells(),
-                    mesh.h_max_diam(),
+                    mesh.h_eff(),
                     norms,
                     0.0, 0.0, 0.0,
                     summary.max_conservation_residual,
@@ -414,7 +415,6 @@ int main(int argc, char** argv) {
 
     std::string solver_arg = "all";
     std::string scheme_arg = "all";
-    std::string mesh_mode = "nested";
     std::string struct_lim_arg = "auto";
     std::string unstruct_lim_arg = "auto";
     time::RKMethod rk_method = time::RKMethod::RK5;
@@ -426,15 +426,14 @@ int main(int argc, char** argv) {
     std::vector<Index> refs = {0, 1, 2, 3};
     Index base_nx = 14;
     Index base_ny = 14;
-    Real tri_jitter = -1.0;
-    int tri_smooth = -1;
+    Real tri_jitter = 0.40;
+    int lloyd_iters = 0;
     std::string out_dir = "output/smooth_rotation";
 
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--solver" && i + 1 < argc) solver_arg = argv[++i];
         else if (arg == "--scheme" && i + 1 < argc) scheme_arg = argv[++i];
-        else if (arg == "--mesh" && i + 1 < argc) mesh_mode = argv[++i];
         else if (arg == "--struct-limiter" && i + 1 < argc) struct_lim_arg = argv[++i];
         else if (arg == "--unstruct-limiter" && i + 1 < argc) unstruct_lim_arg = argv[++i];
         else if (arg == "--rk" && i + 1 < argc) rk_method = time::parse_rk_method(argv[++i]);
@@ -447,7 +446,7 @@ int main(int argc, char** argv) {
         else if (arg == "--base-nx" && i + 1 < argc) base_nx = static_cast<Index>(std::stoul(argv[++i]));
         else if (arg == "--base-ny" && i + 1 < argc) base_ny = static_cast<Index>(std::stoul(argv[++i]));
         else if (arg == "--tri-jitter" && i + 1 < argc) tri_jitter = std::stod(argv[++i]);
-        else if (arg == "--tri-smooth" && i + 1 < argc) tri_smooth = std::stoi(argv[++i]);
+        else if (bench::try_parse_lloyd_arg(i, argc, argv, lloyd_iters)) {}
         else if (arg == "--out" && i + 1 < argc) out_dir = argv[++i];
         else if (arg == "--help" || arg == "-h") {
             if (mpi_guard.rank() == 0) {
@@ -460,11 +459,12 @@ int main(int argc, char** argv) {
                           << "  --sigma val --k val                         (wave packet, default: 0.06, 6*pi)\n"
                           << "  --grids n1,n2,...                           (structured, default: 40,80,160,320)\n"
                           << "  --refs r0,r1,...                            (unstructured, default: 0,1,2,3)\n"
-                          << "  --mesh nested|irregular|structured_tri      (default: nested)\n"
                           << "  --base-nx N --base-ny M                     (default: 14x14)\n"
+                          << "  --tri-jitter val                            (vertex perturbation in [0,0.46], default: 0.40)\n"
+                          << "  --lloyd [on|off] / --no-lloyd               (Lloyd smoothing on/off, default: off)\n"
+                          << "  --lloyd-iters n                             (explicit Lloyd iteration count, default: 0; 5 when --lloyd)\n"
                           << "  --struct-limiter auto|minmod|mc|vanleer|superbee (default: mc)\n"
                           << "  --unstruct-limiter auto|bj|venkat           (default: venkat)\n"
-                          << "  --tri-jitter val --tri-smooth n             (Delaunay mesh options)\n"
                           << "  --out dir                                   (default: output/smooth_rotation)\n";
             }
             return 0;
@@ -481,15 +481,13 @@ int main(int argc, char** argv) {
     const auto unstruct_lim = (unstruct_lim_arg == "auto")
         ? solvers::UnstructuredLimiter::Venkatakrishnan
         : solvers::parse_unstructured_limiter(unstruct_lim_arg);
-    const Real eff_jitter = (tri_jitter >= 0.0) ? tri_jitter : (mesh_mode == "irregular" ? 0.45 : 0.35);
-    const int eff_smooth = (tri_smooth >= 0) ? tri_smooth : (mesh_mode == "irregular" ? 0 : 5);
 
     if (sel.structured) {
         run_structured(specs, grids, struct_lim, rk_method, cfl, t_end, sigma, k_wave,
                        out_dir + "/structured", mpi_guard);
     }
     if (sel.unstructured) {
-        run_unstructured(specs, mesh_mode, eff_jitter, eff_smooth, refs, base_nx, base_ny,
+        run_unstructured(specs, tri_jitter, lloyd_iters, refs, base_nx, base_ny,
                          unstruct_lim, rk_method, cfl, t_end, sigma, k_wave,
                          out_dir + "/unstructured", mpi_guard);
     }

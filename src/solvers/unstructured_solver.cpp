@@ -667,6 +667,68 @@ UnstructuredFVSolver::UnstructuredFVSolver(
         }
     }
 
+    // Aggregate stencil conditioning and directional-sector coverage diagnostics
+    {
+        Real max_cond = 0.0;
+        Real min_sec = std::numeric_limits<Real>::infinity();
+        Real sum_sec = 0.0;
+        Real zero_sec = 0.0;
+        Real low_sec = 0.0;
+        const bool has_sectors =
+            (scheme_ == ReconstructionScheme::ENO && eno_order_ == 2) || need_p2 || need_p4;
+
+        auto qr_cond = [](const linalg::QRDecomposition& qr) -> Real {
+            const Real dmin = qr.min_abs_r_diag();
+            const Real dmax = qr.max_abs_r_diag();
+            return (dmin > 1.0e-30) ? (dmax / dmin) : std::numeric_limits<Real>::infinity();
+        };
+
+        for (Index c : active_cells_) {
+            if (need_p1_stencils) {
+                max_cond = std::max(max_cond, qr_cond(stencils_[c].qr));
+                if (scheme_ == ReconstructionScheme::ENO && eno_order_ == 2) {
+                    const Index ns = eno2_pairs_[c].size();
+                    min_sec = std::min(min_sec, static_cast<Real>(ns));
+                    sum_sec += static_cast<Real>(ns);
+                    if (ns == 0) zero_sec += 1.0;
+                    if (ns < 2) low_sec += 1.0;
+                }
+            } else if (need_p2) {
+                max_cond = std::max(max_cond, qr_cond(p2_data_[c].preferred.qr));
+                const Index ns = p2_data_[c].sectors.size();
+                min_sec = std::min(min_sec, static_cast<Real>(ns));
+                sum_sec += static_cast<Real>(ns);
+                if (ns == 0) zero_sec += 1.0;
+                if (ns < 3) low_sec += 1.0;
+            } else if (need_p4) {
+                max_cond = std::max(max_cond, qr_cond(p4_data_[c].optimal_p4.qr));
+                const Index ns = p4_data_[c].sectors_p2.size();
+                min_sec = std::min(min_sec, static_cast<Real>(ns));
+                sum_sec += static_cast<Real>(ns);
+                if (ns == 0) zero_sec += 1.0;
+                if (ns < 3) low_sec += 1.0;
+            }
+        }
+
+        if (use_mpi) {
+            max_cond = decomp_->allreduce_max(max_cond);
+            if (has_sectors) {
+                min_sec = decomp_->allreduce_min(min_sec);
+                sum_sec = decomp_->allreduce_sum(sum_sec);
+                zero_sec = decomp_->allreduce_sum(zero_sec);
+                low_sec = decomp_->allreduce_sum(low_sec);
+            }
+        }
+
+        stencil_diag_.max_primary_cond = max_cond;
+        if (has_sectors && std::isfinite(min_sec)) {
+            stencil_diag_.min_sectors = static_cast<Index>(std::llround(min_sec));
+            stencil_diag_.mean_sectors = sum_sec / static_cast<Real>(n_cells);
+            stencil_diag_.zero_sector_cells = static_cast<Index>(std::llround(zero_sec));
+            stencil_diag_.low_sector_cells = static_cast<Index>(std::llround(low_sec));
+        }
+    }
+
 #ifdef FVM_USE_MPI
     if (use_mpi) {
         std::vector<Index> needed_u;

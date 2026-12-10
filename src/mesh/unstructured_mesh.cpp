@@ -198,16 +198,34 @@ UnstructuredMesh2D UnstructuredMesh2D::build_with_edge_tags(
     mesh.h_max_diam_ = 0.0;
     mesh.min_inradius_ = std::numeric_limits<Real>::infinity();
     mesh.min_quality_ = std::numeric_limits<Real>::infinity();
+    mesh.max_aspect_ratio_ = 0.0;
     Real h_sum = 0.0;
+    Real q_sum = 0.0;
+    Real total_area = 0.0;
     for (const auto& c : mesh.cells_) {
         mesh.h_min_ = std::min(mesh.h_min_, c.h_char);
         mesh.h_max_ = std::max(mesh.h_max_, c.h_char);
         mesh.h_max_diam_ = std::max(mesh.h_max_diam_, c.diam);
         mesh.min_inradius_ = std::min(mesh.min_inradius_, c.inradius);
         mesh.min_quality_ = std::min(mesh.min_quality_, c.quality);
+        mesh.max_aspect_ratio_ = std::max(mesh.max_aspect_ratio_, c.diam / (2.0 * c.inradius));
         h_sum += c.h_char;
+        q_sum += c.quality;
+        total_area += c.area;
     }
     mesh.h_mean_ = h_sum / static_cast<Real>(n_cells);
+    mesh.h_eff_ = std::sqrt(total_area / static_cast<Real>(n_cells));
+    mesh.mean_quality_ = q_sum / static_cast<Real>(n_cells);
+
+    mesh.max_area_ratio_ = 1.0;
+    for (const auto& f : mesh.faces_) {
+        if (f.right_cell >= 0) {
+            const Real aL = mesh.cells_[f.left_cell].area;
+            const Real aR = mesh.cells_[static_cast<Index>(f.right_cell)].area;
+            const Real ratio = (aL >= aR) ? (aL / aR) : (aR / aL);
+            mesh.max_area_ratio_ = std::max(mesh.max_area_ratio_, ratio);
+        }
+    }
 
     return mesh;
 }
